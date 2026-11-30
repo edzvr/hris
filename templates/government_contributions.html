@@ -123,18 +123,30 @@
 {% set portal = data.portal %}
 {% set labor = data.labor %}
 
+<section class="section">
+    <div class="warning">
+        <strong>Calendar-month preview: {{ month.strftime('%B %Y') }} ({{ month.strftime('%b %d') }}&ndash;{{ data.month_end.strftime('%b %d, %Y') }}).</strong>
+        Basic attendance earnings include only dates within this calendar month. The SSS preview excludes
+        overtime and applies the configured cap; verify the correct compensation and bracket with SSS.
+        Saved payroll totals below use cutoffs starting in this month and may include drafts or days outside
+        the month. They are not verified calendar-month deductions; cross-month deductions require review.
+        Gross uses those saved cutoff totals, or basic earnings when no payroll is saved, and is not calendar-month gross.
+        Use the agency portals to confirm amounts before payment.
+    </div>
+</section>
+
 {% if view == 'dashboard' %}
 <section class="section">
     <h3>Labor Cost Dashboard &mdash; {{ month.strftime('%B %Y') }}</h3>
     <div class="cards">
         <div class="card"><small>Total Employees</small><strong>{{ labor.employees }}</strong></div>
-        <div class="card"><small>Total Gross Payroll</small><strong>{{ peso.format(labor.gross) }}</strong></div>
+        <div class="card"><small>Cutoff Gross or Basic Estimate</small><strong>{{ peso.format(labor.gross) }}</strong></div>
         <div class="card"><small>Total SSS Employer Share</small><strong>{{ peso.format(labor.sss_er) }}</strong></div>
         <div class="card"><small>Total EC</small><strong>{{ peso.format(labor.sss_ec) }}</strong></div>
         <div class="card"><small>Total PhilHealth Employer Share</small><strong>{{ peso.format(labor.ph_er) }}</strong></div>
         <div class="card"><small>Total Pag-IBIG Employer Share</small><strong>{{ peso.format(labor.pi_er) }}</strong></div>
-        <div class="card"><small>TOTAL GOVERNMENT LIABILITY (EE + ER + EC)</small><strong>{{ peso.format(labor.government_liability) }}</strong></div>
-        <div class="card"><small>TOTAL LABOR COST (Gross + ER + EC)</small><strong>{{ peso.format(labor.labor_cost) }}</strong></div>
+        <div class="card"><small>ESTIMATED GOVERNMENT LIABILITY (EE + ER + EC)</small><strong>{{ peso.format(labor.government_liability) }}</strong></div>
+        <div class="card"><small>Mixed-Period Cost Estimate (Gross or Basic Estimate + ER + EC)</small><strong>{{ peso.format(labor.labor_cost) }}</strong></div>
     </div>
 </section>
 
@@ -142,9 +154,9 @@
     <h3>Contribution Basis Breakdown</h3>
     <table>
         <tr><th class="left">Agency</th><th class="left">Basis used</th></tr>
-        <tr><td><span class="agency-name"><span class="agency-logo agency-logo--sss" aria-hidden="true">SSS</span> SSS</span></td><td class="left">Actual Monthly Compensation = Daily Rate &times; actual days/hours worked (no OT, allowances or Sunday rest-day pay) &rarr; salary bracket &rarr; MSC</td></tr>
+        <tr><td><span class="agency-name"><span class="agency-logo agency-logo--sss" aria-hidden="true">SSS</span> SSS</span></td><td class="left">Company preview: calendar-month basic attendance earnings, excluding OT, allowances and Sunday rest-day pay; the configured monthly cap applies. Verify the official SSS compensation and bracket.</td></tr>
         <tr><td><span class="agency-name"><span class="agency-logo agency-logo--philhealth" aria-hidden="true">PHILHEALTH</span> PhilHealth</span></td><td class="left">Equivalent Monthly Rate (EMR) = Daily Rate &times; 261 &divide; 12 (5-day) or Daily Rate &times; 26 (6-day, company policy), within floor/ceiling</td></tr>
-        <tr><td><span class="agency-name"><span class="agency-logo agency-logo--pagibig" aria-hidden="true">PAG-IBIG</span> Pag-IBIG</span></td><td class="left">Monthly Compensation (actual), capped at the maximum fund salary</td></tr>
+        <tr><td><span class="agency-name"><span class="agency-logo agency-logo--pagibig" aria-hidden="true">PAG-IBIG</span> PAG-IBIG</span></td><td class="left">Calendar basic attendance earnings, capped at the maximum fund salary; verify the official basis with Pag-IBIG.</td></tr>
     </table>
 </section>
 
@@ -167,13 +179,13 @@
         <article class="employee-record" data-employee="{{ row.employee.id }}">
             <header><div><h4>{{ row.employee.full_name() }}{% if row.manual %} <small>(owner &ndash; manual)</small>{% endif %}</h4><p class="employee-company">{{ row.company }}</p></div><span class="record-count">{{ row.days_worked }} days</span></header>
             <dl class="record-metrics">
-                <div><dt>Gross Salary</dt><dd>{{ peso.format(row.gross_pay) }}</dd></div>
-                <div><dt>Grand Total Payable</dt><dd>{{ peso.format(row.remittance_total) }}</dd></div>
-                <div><dt>True Cost to Company</dt><dd>{{ peso.format(row.true_cost) }}</dd></div>
+                <div><dt>Cutoff Gross or Basic Estimate</dt><dd>{{ peso.format(row.gross_pay) }}</dd></div>
+                <div><dt>Estimated Contribution Total</dt><dd>{{ peso.format(row.remittance_total) }}</dd></div>
+                <div><dt>Mixed-Period Cost Estimate</dt><dd>{{ peso.format(row.true_cost) }}</dd></div>
             </dl>
             <details><summary>View contribution breakdown</summary>
                 <dl class="record-breakdown">
-                    <div><dt>Actual Earnings (SSS basis)</dt><dd>{{ peso.format(row.actual_earnings) }}</dd></div>
+                    <div><dt>Calendar Basic Earnings (before cap; no OT)</dt><dd>{{ peso.format(row.actual_earnings) }}</dd></div>
                     <div><dt>Salary Bracket</dt><dd>{{ row.result.sss.bracket_label if row.result else 'Manual' }}</dd></div>
                     <div><dt>MSC</dt><dd>{{ peso.format(row.result.sss.msc) if row.result else '-' }}</dd></div>
                     <div><dt>PhilHealth Basis (EMR)</dt><dd>{{ peso.format(row.result.philhealth.basis) if row.result else '-' }}</dd></div>
@@ -191,7 +203,7 @@
         {% set o = portal.overall %}
     <h4>TOTAL</h4>
     <dl class="record-metrics">
-        {% for label, amount in [('Gross Salary', labor.gross), ('SSS EE', o.sss.ee), ('SSS ER', o.sss.er), ('EC', o.sss.ec), ('SSS Total', o.sss.total), ('PH EE', o.philhealth.ee), ('PH ER', o.philhealth.er), ('PH Total', o.philhealth.total), ('Pag-IBIG EE', o.pagibig.ee), ('Pag-IBIG ER', o.pagibig.er), ('Pag-IBIG Total', o.pagibig.total), ('Grand Total Payable', o.overall), ('True Cost to Company', labor.labor_cost)] %}
+        {% for label, amount in [('Cutoff Gross or Basic Estimate', labor.gross), ('SSS EE', o.sss.ee), ('SSS ER', o.sss.er), ('EC', o.sss.ec), ('SSS Total', o.sss.total), ('PH EE', o.philhealth.ee), ('PH ER', o.philhealth.er), ('PH Total', o.philhealth.total), ('Pag-IBIG EE', o.pagibig.ee), ('Pag-IBIG ER', o.pagibig.er), ('Pag-IBIG Total', o.pagibig.total), ('Estimated Contribution Total', o.overall), ('Mixed-Period Cost Estimate', labor.labor_cost)] %}
         <div><dt>{{ label }}</dt><dd>{{ peso.format(amount) }}</dd></div>
         {% endfor %}
     </dl>
@@ -228,7 +240,7 @@
                 <tr><th colspan="2" class="left">Earnings</th></tr>
                 <tr><td>Daily Rate</td><td>{{ peso.format(row.daily_rate) }}</td></tr>
                 <tr><td>Days Worked</td><td>{{ row.days_worked }}</td></tr>
-                <tr><td>Actual Earnings</td><td>{{ peso.format(row.actual_earnings) }}</td></tr>
+                <tr><td>Calendar Basic Earnings (before cap; no OT)</td><td>{{ peso.format(row.actual_earnings) }}</td></tr>
             </table>
             <table>
                 <tr><th colspan="2" class="left"><span class="agency-name"><span class="agency-logo agency-logo--sss" aria-hidden="true">SSS</span> SSS</span></th></tr>
@@ -260,12 +272,12 @@
             </table>
             <table>
                 <tr><th colspan="2" class="left">Employer Cost</th></tr>
-                <tr><td>Gross Salary</td><td>{{ peso.format(row.gross_pay) }}</td></tr>
+                <tr><td>Cutoff Gross or Basic Estimate</td><td>{{ peso.format(row.gross_pay) }}</td></tr>
                 <tr><td>SSS Employer Share + EC</td><td>{{ peso.format(row.sss_er + row.sss_ec) }}</td></tr>
                 <tr><td>PhilHealth Employer Share</td><td>{{ peso.format(row.ph_er) }}</td></tr>
                 <tr><td>Pag-IBIG Employer Share</td><td>{{ peso.format(row.pi_er) }}</td></tr>
-                <tr class="total"><td>TRUE COST TO COMPANY</td><td>{{ peso.format(row.true_cost) }}</td></tr>
-                <tr class="total"><td>TOTAL GOVERNMENT LIABILITY</td><td>{{ peso.format(row.remittance_total) }}</td></tr>
+                <tr class="total"><td>MIXED-PERIOD COST ESTIMATE</td><td>{{ peso.format(row.true_cost) }}</td></tr>
+                <tr class="total"><td>ESTIMATED GOVERNMENT LIABILITY</td><td>{{ peso.format(row.remittance_total) }}</td></tr>
             </table>
         </div>
         {% if row.issues %}<p class="issue">{{ row.issues|join(' · ') }}</p>{% endif %}
@@ -279,13 +291,25 @@
 {% if view == 'portal' %}
 <section class="section">
     <h3>Monthly Government Dues Guide &mdash; {{ month.strftime('%B %Y') }}</h3>
+    <p>Download a separate report per agency, with one row per employee:</p>
+    <p>
+        {% for report, label in [('sss', 'SSS'), ('philhealth', 'PhilHealth'), ('pagibig', 'Pag-IBIG')] %}
+        <a class="btn" href="{{ url_for('government_contribution_export', report=report, format='pdf', **q) }}">{{ label }} PDF</a>
+        {% endfor %}
+    </p>
+    <p>Optional estimate: count today's open clock-ins as 8 hours (no payroll changes):</p>
+    <p>
+        {% for report, label in [('sss', 'SSS'), ('philhealth', 'PhilHealth'), ('pagibig', 'Pag-IBIG')] %}
+        <a class="btn" href="{{ url_for('government_contribution_export', report=report, format='pdf', project_open_today=1, **q) }}">{{ label }} Projected PDF</a>
+        {% endfor %}
+    </p>
     <h4>Per-Employee SSS Salary Bracket &amp; MSC</h4>
-    <p class="muted">Use this table to choose the correct monthly SSS bracket for each employee in the agency portal.</p>
+    <p class="muted">This basic-pay-only company preview is not an official SSS bracket. Verify each employee's compensation and bracket in the agency portal.</p>
     <table>
         <tr>
             <th class="left">Employee</th>
             <th class="left">SSS No.</th>
-            <th>Monthly Compensation Base</th>
+            <th>SSS Preview Basis (after cap; no OT)</th>
             <th>SSS Salary Bracket</th>
             <th>Monthly Salary Credit (MSC)</th>
             <th>SSS EE</th>
@@ -296,7 +320,7 @@
         <tr>
             <td class="left">{{ row.employee.full_name() }}</td>
             <td class="left">{{ row.employee.sss or 'Missing' }}</td>
-            <td>{{ peso.format(row.actual_earnings) }}</td>
+            <td>{{ peso.format(row.result.sss.compensation) if row.result else '-' }}</td>
             <td>{{ row.result.sss.bracket_label if row.result else ('Manual' if row.manual or row.fixed_manual else 'Unavailable') }}</td>
             <td>{{ peso.format(row.result.sss.msc) if row.result else '-' }}</td>
             <td>{{ peso.format(row.sss_ee) }}</td>
@@ -382,8 +406,8 @@
     </div>
     <p class="muted">
         Rules effective {{ data.setting.effective_month.strftime('%B %Y') }}. Source: {{ data.setting.source_reference or 'Not recorded' }}.
-        Payroll cutoffs this month: {% for item in data.cutoff_dates %}{{ item.strftime('%b %d') }}{{ ', ' if not loop.last }}{% endfor %}.
-        {% if data.legacy_month %}<br><strong>Note:</strong> payroll for this month was deducted under the old calculation; amounts above are the official-rate recomputation for reference only.{% endif %}
+        Payroll cutoffs starting this month: {% for item in data.cutoff_dates %}{{ item.strftime('%b %d') }}{{ ', ' if not loop.last }}{% endfor %}.
+        {% if data.legacy_month %}<br><strong>Note:</strong> payroll for this month was deducted under the old calculation; amounts above are a preview for reference only and require agency verification.{% endif %}
     </p>
 </section>
 {% endif %}

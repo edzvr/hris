@@ -50,6 +50,7 @@
 <body>
     <div class="card">
         <h2>Register</h2>
+        <p>Staff registrations require administrator approval before sign-in. Verify your identity with your administrator.</p>
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% for category, message in messages %}
                 <div class="alert {% if category == 'success' %}alert-success{% else %}alert-danger{% endif %}" role="alert">
@@ -58,6 +59,8 @@
             {% endfor %}
         {% endwith %}
         <form method="POST" enctype="multipart/form-data" class="row g-3" id="registration-form">
+            <input type="hidden" name="csrf_token" value="{{ registration_csrf }}">
+            <input type="hidden" name="role" value="staff">
             <div class="col-md-6">
                 <label class="form-label">First Name</label>
                 <input type="text" name="first_name" class="form-control form-control-lg" required>
@@ -81,10 +84,7 @@
             </div>
             <div class="col-md-6">
                 <label class="form-label">Role</label>
-                <select name="role" class="form-select form-select-lg" required>
-                    <option value="staff">Staff</option>
-                    <option value="admin">Admin</option>
-                </select>
+                <input type="text" class="form-control form-control-lg" value="Staff" readonly>
             </div>
             <div class="col-md-6">
                 <label class="form-label">Job Description</label>
@@ -125,10 +125,7 @@
                     <label class="form-check-label" for="show-register-password">See Password</label>
                 </div>
             </div>
-            <div class="col-md-6">
-                <label class="form-label">Profile Picture</label>
-                <input type="file" name="profile_pic" class="form-control form-control-lg">
-            </div>
+            <div class="col-md-6"><p>After approval, you can add a profile picture from your profile.</p></div>
             <div class="col-md-6">
                 <label class="form-label">Contact Number</label>
                 <input type="text" name="contact_no" class="form-control form-control-lg" required>

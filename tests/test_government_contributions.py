@@ -1,12 +1,15 @@
 import io
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from openpyxl import load_workbook
+from pypdf import PdfReader
 
 from hris import (
     app,
+    build_government_contribution_month,
     calculate_payroll_snapshot,
     contribution_cutoff_basis,
     cutoff_statutory_contributions,
@@ -294,15 +297,15 @@ def test_dashboard_preview_portal_and_validations(people):
     preview = client.get("/admin/government-contributions/preview?month=2026-10&employee_id=%d" % people["worker"])
     text = preview.get_data(as_text=True)
     assert preview.status_code == 200
-    assert "₱16,770.00" in text and "₱419.25" in text and "TRUE COST TO COMPANY" in text
+    assert "₱16,770.00" in text and "₱419.25" in text and "MIXED-PERIOD COST ESTIMATE" in text
     assert "<h4>Pedro Twin" not in text
     assert "Duplicate SSS number shared with Pedro Twin" in text
-    assert text.index("TRUE COST TO COMPANY") < text.index("<h3>Contribution Reminders")
+    assert text.index("MIXED-PERIOD COST ESTIMATE") < text.index("<h3>Contribution Reminders")
 
     portal = client.get("/admin/government-contributions/portal?month=2026-10&company=Trece-Uno")
     text = portal.get_data(as_text=True)
     assert portal.status_code == 200
-    assert "Grand Total SSS Payable" in text and "TOTAL TO PAY IN PORTALS" in text
+    assert "Estimated SSS Total" in text and "ESTIMATED CONTRIBUTION TOTAL" in text
     assert "Per-Employee SSS Salary Bracket &amp; MSC" in text
     assert "Monthly Salary Credit (MSC)" in text
     assert "SSS &mdash; PRN and e-CL" in text
@@ -313,10 +316,14 @@ def test_dashboard_preview_portal_and_validations(people):
     assert "monthly compensation and SSS number" in text
     assert "Daily-paid MBS / EMR rule" in text
     assert "agency-generated payment amount as the final payable" in text
-    assert text.index("TOTAL TO PAY IN PORTALS") < text.index("Reminders &amp; Portal Payment Instructions")
+    assert text.index("ESTIMATED CONTRIBUTION TOTAL") < text.index("Reminders &amp; Portal Payment Instructions")
     assert text.index("Download CSV") < text.index("SSS &mdash; PRN and e-CL")
-    assert text.index("TOTAL TO PAY IN PORTALS") < text.index("<h3>Contribution Reminders")
+    assert text.index("ESTIMATED CONTRIBUTION TOTAL") < text.index("<h3>Contribution Reminders")
     assert "Pedro Twin" not in text
+    assert "Calendar-month preview: October 2026 (Oct 01&ndash;Oct 31, 2026)" in text
+    assert "Calendar-month EE reconciliation" in text
+    assert "Requires review" in text
+    assert "EE still to deduct" not in text
 
     selected_portal = client.get(
         f"/admin/government-contributions/portal?month=2026-10&employee_id={people['worker']}"
@@ -329,6 +336,56 @@ def test_dashboard_preview_portal_and_validations(people):
 
     history = client.get(f"/admin/government-contributions/history/{people['worker']}")
     assert history.status_code == 200
+
+
+def test_contribution_guide_uses_calendar_month_without_guessing_deduction_allocation(people):
+    with app.app_context():
+        worker = Employee(first_name="Calendar", last_name="Boundary", role="staff",
+                          company="Trece-Uno", daily_rate=600)
+        db.session.add(worker)
+        db.session.flush()
+        worker_id = worker.id
+        try:
+            for day in (date(2026, 10, 31), date(2026, 11, 2),
+                        date(2026, 11, 30), date(2026, 12, 1)):
+                db.session.add(Attendance(
+                    employee_id=worker_id, date=day, status="Present",
+                    clock_in=datetime.combine(day, time(8)),
+                    clock_out=datetime.combine(day, time(17)), company="Trece-Uno",
+                ))
+            db.session.add(Payroll(
+                employee_id=worker_id, cutoff_start=date(2026, 11, 7),
+                cutoff_end=date(2026, 11, 13), sss=123, is_paid=False,
+            ))
+            db.session.flush()
+            data = build_government_contribution_month(date(2026, 11, 1), only_employee_id=worker_id)
+            row = data["rows"][0]
+            assert row["days_worked"] == 2
+            assert row["actual_earnings"] == D("1200.00")
+            assert row["deducted_ee"] == D("123.00")
+
+            client = app.test_client()
+            log_in(client, people["admin"])
+            response = client.get(
+                f"/admin/government-contributions/portal?month=2026-11&employee_id={worker_id}"
+            )
+            text = response.get_data(as_text=True)
+            assert response.status_code == 200
+            assert "₱1,200.00" in text
+            assert "Nov 01&ndash;Nov 30, 2026" in text
+            assert "includes drafts" in text
+            assert "Calendar-month EE reconciliation" in text
+            assert "Requires review" in text
+            export = client.get(
+                f"/admin/government-contributions/export?month=2026-11&report=payment&format=csv&employee_id={worker_id}"
+            )
+            assert b"Calendar-month deductions require review" in export.data
+        finally:
+            db.session.rollback()
+            Payroll.query.filter_by(employee_id=worker_id).delete()
+            Attendance.query.filter_by(employee_id=worker_id).delete()
+            Employee.query.filter_by(id=worker_id).delete()
+            db.session.commit()
 
 
 def test_exports_in_all_formats(people):
@@ -351,6 +408,82 @@ def test_exports_in_all_formats(people):
     )
     assert history.status_code == 200
     assert client.get("/admin/government-contributions/export?month=2026-10&report=bogus&format=csv").status_code == 404
+
+
+def test_agency_pdfs_list_each_employee_and_totals(people):
+    client = app.test_client()
+    log_in(client, people["admin"])
+    portal = client.get("/admin/government-contributions/portal?month=2026-10")
+    text = portal.get_data(as_text=True)
+    assert "SSS Projected PDF" in text and "PhilHealth PDF" in text and "Pag-IBIG PDF" in text
+    for agency in ("sss", "philhealth", "pagibig"):
+        response = client.get(f"/admin/government-contributions/export?month=2026-10&report={agency}&format=pdf")
+        assert response.status_code == 200
+        text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(response.data)).pages)
+        assert "Juan Remit" in text and "Pedro Twin" in text
+        assert "Employee Share" in text and "Employer Share" in text
+        assert "ESTIMATED TOTAL (listed)" in text
+
+
+def test_projected_agency_pdf_counts_open_today_only_once(people):
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 30, 12, 0, tzinfo=tz)
+
+    with app.app_context(), patch("hris.datetime", FrozenDatetime):
+        worker = Employee(first_name="Projected", last_name="Worker", role="staff",
+                          company="Trece-Uno", daily_rate=645)
+        db.session.add(worker)
+        db.session.flush()
+        worker_id = worker.id
+        try:
+            for day, clock_out in (
+                (date(2026, 11, 28), time(17)),
+                (date(2026, 11, 29), None),
+                (date(2026, 11, 30), None),
+            ):
+                db.session.add(Attendance(
+                    employee_id=worker_id, date=day, status="Present",
+                    clock_in=datetime.combine(day, time(8)),
+                    clock_out=datetime.combine(day, clock_out) if clock_out else None,
+                    company="Trece-Uno",
+                ))
+            db.session.flush()
+            month = date(2026, 11, 1)
+            actual = build_government_contribution_month(month, only_employee_id=worker_id)["rows"][0]
+            projected = build_government_contribution_month(
+                month, only_employee_id=worker_id, project_open_today=True
+            )["rows"][0]
+            assert actual["actual_earnings"] == D("645.00")
+            assert projected["actual_earnings"] == D("1290.00")
+            assert projected["projected_date"] == date(2026, 11, 30)
+
+            client = app.test_client()
+            log_in(client, people["admin"])
+            response = client.get(
+                f"/admin/government-contributions/export?month=2026-11&report=sss&format=pdf"
+                f"&employee_id={worker_id}&project_open_today=1"
+            )
+            text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(response.data)).pages)
+            assert response.status_code == 200
+            assert "Projected Worker" in text and "Nov 30 open clock-in" in text
+            assert "1,290.00" in text
+            db.session.add(Attendance(
+                employee_id=worker_id, date=date(2026, 11, 30), status="Present",
+                clock_in=datetime(2026, 11, 30, 8), clock_out=datetime(2026, 11, 30, 17),
+                company="Trece-Uno",
+            ))
+            db.session.flush()
+            completed = build_government_contribution_month(
+                month, only_employee_id=worker_id, project_open_today=True
+            )["rows"][0]
+            assert completed["actual_earnings"] == D("1290.00")
+            assert completed["projected_date"] is None
+        finally:
+            Attendance.query.filter_by(employee_id=worker_id).delete()
+            db.session.delete(worker)
+            db.session.commit()
 
 
 def test_staff_cannot_access_government_contributions(people):

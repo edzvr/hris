@@ -23,7 +23,7 @@ with app.app_context():
         current_revision = db.session.execute(
             text('SELECT version_num FROM alembic_version')
         ).scalar()
-    needs_baseline = current_revision != CURRENT_SCHEMA_BASELINE
+    needs_baseline = current_revision is None
 
 if needs_baseline:
     # Existing Railway tables were created by db.create_all before Alembic was enabled.

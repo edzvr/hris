@@ -6,27 +6,27 @@
             <tr><td>Total Employee Share</td><td>{{ peso.format(totals.sss.ee) }}</td></tr>
             <tr><td>Total Employer Share</td><td>{{ peso.format(totals.sss.er) }}</td></tr>
             <tr><td>Total EC</td><td>{{ peso.format(totals.sss.ec) }}</td></tr>
-            <tr class="total"><td>Grand Total SSS Payable</td><td>{{ peso.format(totals.sss.total) }}</td></tr>
+            <tr class="total"><td>Estimated SSS Total</td><td>{{ peso.format(totals.sss.total) }}</td></tr>
         </table>
         <table>
             <tr><th colspan="2" class="left"><span class="agency-name"><span class="agency-logo agency-logo--philhealth" aria-hidden="true">PHILHEALTH</span> PHILHEALTH REMITTANCE</span></th></tr>
             <tr><td>Total Employee Share</td><td>{{ peso.format(totals.philhealth.ee) }}</td></tr>
             <tr><td>Total Employer Share</td><td>{{ peso.format(totals.philhealth.er) }}</td></tr>
-            <tr class="total"><td>Grand Total PhilHealth Payable</td><td>{{ peso.format(totals.philhealth.total) }}</td></tr>
+            <tr class="total"><td>Estimated PhilHealth Total</td><td>{{ peso.format(totals.philhealth.total) }}</td></tr>
         </table>
         <table>
             <tr><th colspan="2" class="left"><span class="agency-name"><span class="agency-logo agency-logo--pagibig" aria-hidden="true">PAG-IBIG</span> PAG-IBIG REMITTANCE</span></th></tr>
             <tr><td>Total Employee Share</td><td>{{ peso.format(totals.pagibig.ee) }}</td></tr>
             <tr><td>Total Employer Share</td><td>{{ peso.format(totals.pagibig.er) }}</td></tr>
-            <tr class="total"><td>Grand Total Pag-IBIG Payable</td><td>{{ peso.format(totals.pagibig.total) }}</td></tr>
+            <tr class="total"><td>Estimated Pag-IBIG Total</td><td>{{ peso.format(totals.pagibig.total) }}</td></tr>
         </table>
         <table>
             <tr><th colspan="2" class="left">OVERALL GOVERNMENT REMITTANCE</th></tr>
             <tr><td>Employee Shares (EE)</td><td>{{ peso.format(totals.employee_share) }}</td></tr>
             <tr><td>Employer Shares (ER + EC)</td><td>{{ peso.format(totals.employer_share) }}</td></tr>
-            <tr class="total"><td>TOTAL TO PAY IN PORTALS</td><td>{{ peso.format(totals.overall) }}</td></tr>
-            <tr><td>EE already deducted in saved payroll</td><td>{{ peso.format(totals.deducted_ee) }}</td></tr>
-            <tr><td>EE still to deduct ({{ 'refund' if totals.ee_difference < 0 else 'last-cutoff true-up' }})</td><td>{{ peso.format(totals.ee_difference) }}</td></tr>
+            <tr class="total"><td>ESTIMATED CONTRIBUTION TOTAL</td><td>{{ peso.format(totals.overall) }}</td></tr>
+            <tr><td>Saved payroll EE (cutoff start month; includes drafts)</td><td>{{ peso.format(totals.deducted_ee) }}</td></tr>
+            <tr><td>Calendar-month EE reconciliation</td><td>Requires review</td></tr>
         </table>
     </div>
 </div>

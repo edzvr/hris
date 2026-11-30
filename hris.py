@@ -9,12 +9,12 @@ from urllib.parse import urlsplit
 from decimal import Decimal, InvalidOperation
 import struct
 from math import isfinite
-from datetime import datetime, date, timedelta, time
+from datetime import datetime, date, timedelta, time, timezone
 from zoneinfo import ZoneInfo
 from flask import Flask, abort, render_template, render_template_string, request, redirect, url_for, flash, send_file, jsonify, send_from_directory, has_request_context, session
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
-from sqlalchemy import MetaData, Table as SQLAlchemyTable, create_engine, inspect, text
+from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from flask_login import LoginManager, login_user, login_required, logout_user, current_user
 from pypdf import PdfReader, PdfWriter, Transformation
@@ -673,7 +673,10 @@ def _generate_monthly_peer_eval_reminder(today=None):
         month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
         month_start_dt, next_month_dt = monthly_utc_window(month_start)
         due_staff = [
-            employee for employee in Employee.query.filter(Employee.role.ilike('%staff%')).all()
+            employee for employee in Employee.query.filter(
+                Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+                Employee.registration_pending.is_(False),
+            ).all()
             if peer_evaluation_is_due(employee, month_start)
         ]
         if not due_staff:
@@ -745,7 +748,10 @@ def _send_month_end_reminders(today=None):
         return
 
     pending_staff = []
-    for employee in Employee.query.filter(Employee.role.ilike('%staff%')).all():
+    for employee in Employee.query.filter(
+        Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
+    ).all():
         reminder_status = monthly_reminder_status(employee, month_start)
         if reminder_status['quiz_pending'] or reminder_status['peer_evaluation_pending']:
             pending_staff.append((employee, reminder_status))
@@ -837,7 +843,8 @@ def send_lunch_reminder(phase):
         with app.app_context():
             staff = Employee.query.filter(
                 Employee.role.ilike('%staff%'),
-                Employee.email.isnot(None)
+                Employee.email.isnot(None), Employee.is_archived.is_(False),
+                Employee.registration_pending.is_(False),
             ).all()
             for user in staff:
                 if not user.email:
@@ -1149,6 +1156,9 @@ def ensure_employee_hr_columns():
     columns = {
         "job_description": "VARCHAR(150)",
         "employment_status": "VARCHAR(30)",
+        "is_archived": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "archived_at": "TIMESTAMP",
+        "registration_pending": "BOOLEAN NOT NULL DEFAULT FALSE",
         "probation_end_date": "DATE",
         "regularization_date": "DATE",
         "payroll_attendance_exempt": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -1565,7 +1575,8 @@ from werkzeug.security import generate_password_hash, check_password_hash
 # ------------------ LOGIN MANAGER ------------------
 @login_manager.user_loader
 def load_user(user_id):
-    return db.session.get(Employee, int(user_id))
+    user = db.session.get(Employee, int(user_id))
+    return user if user and not user.is_archived and not user.registration_pending else None
 
 
 def record_audit_action(action, response=None):
@@ -1872,7 +1883,10 @@ def login():
             password = request.form.get('password')
             remember = 'remember' in request.form
 
-            users = Employee.query.filter(Employee.email.ilike(email)).order_by(Employee.id.desc()).all()
+            users = Employee.query.filter(
+                Employee.email.ilike(email), Employee.is_archived.is_(False),
+                Employee.registration_pending.is_(False),
+            ).order_by(Employee.id.desc()).all()
             user = next(
                 (candidate for candidate in users if candidate.password and check_password_hash(candidate.password, password)),
                 None
@@ -1986,21 +2000,37 @@ def gov_duplicate_ids():
     return {key: owners for key, owners in seen.items() if len(owners) > 1}
 
 
-def gov_attendance_month(employee, cutoff_dates):
+def gov_attendance_month(employee, month, next_month, project_open_today=False):
     daily_rate = float(employee.daily_rate or 0)
-    bases, days = [], 0
-    for cutoff in cutoff_dates:
-        regular = [
-            item for item in payroll_attendance_records(employee, cutoff, cutoff + timedelta(days=7))
-            if item.date.weekday() != 6
-        ]
-        hours = [regular_attendance_hours(item) for item in regular]
-        days += sum(1 for value in hours if value > 0)
-        bases.append(round(sum(daily_rate * value / 8.0 for value in hours), 2))
-    return bases, days
+    regular = [
+        item for item in payroll_attendance_records(employee, month, next_month)
+        if month <= item.date < next_month and item.date.weekday() != 6
+    ]
+    hours = [regular_attendance_hours(item) for item in regular]
+    today = datetime.now(ZoneInfo('Asia/Manila')).date()
+    projected_date = None
+    if (
+        project_open_today and not employee.payroll_attendance_exempt
+        and month <= today < next_month and today.weekday() != 6
+        and not any(item.date == today for item in regular)
+        and Attendance.query.filter(
+            Attendance.employee_id == employee.id,
+            Attendance.date == today,
+            Attendance.clock_in >= datetime.combine(today, time.min),
+            Attendance.clock_in < datetime.combine(today + timedelta(days=1), time.min),
+            Attendance.clock_out.is_(None),
+        ).first()
+    ):
+        hours.append(8.0)
+        projected_date = today
+    return (
+        round(sum(daily_rate * value / 8.0 for value in hours), 2),
+        sum(1 for value in hours if value > 0),
+        projected_date,
+    )
 
 
-def build_government_contribution_month(month, company='', only_employee_id=None):
+def build_government_contribution_month(month, company='', only_employee_id=None, project_open_today=False):
     """Official-rate contribution register for a payroll month (no records are modified)."""
     month = month.replace(day=1)
     calculator = GovernmentContributionCalculator.for_month(month)
@@ -2023,6 +2053,8 @@ def build_government_contribution_month(month, company='', only_employee_id=None
     rows, validations = [], []
     employees = Employee.query.order_by(Employee.company, Employee.last_name, Employee.first_name).all()
     for employee in employees:
+        if employee.registration_pending:
+            continue
         label = gov_company_label(employee)
         if company and label != company:
             continue
@@ -2037,8 +2069,11 @@ def build_government_contribution_month(month, company='', only_employee_id=None
             and manual_cutoff.year == month.year
             and manual_cutoff.month == month.month
         )
-        bases, days = ([], 0) if manual else gov_attendance_month(employee, cutoff_dates)
-        if not saved and not any(bases):
+        basic_earnings, days, projected_date = (
+            (0.0, 0, None) if manual
+            else gov_attendance_month(employee, month, next_month, project_open_today)
+        )
+        if not saved and not basic_earnings:
             continue
         deducted = {key: sum((gov_money(getattr(item, key)) for item in saved), gov_money(0))
                     for key in GOV_AMOUNT_KEYS}
@@ -2052,7 +2087,7 @@ def build_government_contribution_month(month, company='', only_employee_id=None
             }
         else:
             try:
-                result = calculator.monthly(sum(bases), employee.daily_rate, employee.contribution_workweek)
+                result = calculator.monthly(basic_earnings, employee.daily_rate, employee.contribution_workweek)
             except ContributionSettingsError as error:
                 result = None
                 issues.append(f'Invalid contribution bracket: {error}')
@@ -2077,6 +2112,8 @@ def build_government_contribution_month(month, company='', only_employee_id=None
             missing_payroll = [item for item in closed_cutoffs if item not in saved_starts]
             if missing_payroll:
                 issues.append('Missing payroll data for cutoff ' + ', '.join(f'{item:%b %d}' for item in missing_payroll))
+        if projected_date:
+            issues.append(f'{projected_date:%b %d} open clock-in projected as 8 hours; verify actual time')
         for field, agency in (('sss', 'SSS'), ('philhealth', 'PhilHealth'), ('pagibig', 'Pag-IBIG MID')):
             if not gov_id_digits(getattr(employee, field)):
                 issues.append(f'Missing {agency} number')
@@ -2090,14 +2127,14 @@ def build_government_contribution_month(month, company='', only_employee_id=None
         deducted_ee = deducted['sss'] + deducted['philhealth'] + deducted['pagibig']
         employee_share = amounts['sss_ee'] + amounts['ph_ee'] + amounts['pi_ee']
         employer_share = amounts['sss_er'] + amounts['sss_ec'] + amounts['ph_er'] + amounts['pi_er']
-        actual_earnings = gov_money(sum(bases))
+        actual_earnings = gov_money(basic_earnings)
         gross_pay = (
             sum((gov_money(item.gross_income) for item in saved), gov_money(0)) if saved else actual_earnings
         )
         row = {
             'employee': employee, 'company': label, 'manual': manual, 'fixed_manual': fixed_manual, 'result': result,
             'daily_rate': gov_money(employee.daily_rate), 'days_worked': days,
-            'cutoff_bases': list(zip(cutoff_dates, bases)), 'actual_earnings': actual_earnings,
+            'actual_earnings': actual_earnings, 'projected_date': projected_date,
             'saved_cutoffs': len(saved), 'paid_cutoffs': sum(1 for item in saved if item.is_paid),
             'cutoff_count': len(cutoff_dates), 'gross_pay': gross_pay,
             'deducted': deducted, 'deducted_ee': deducted_ee,
@@ -2109,7 +2146,8 @@ def build_government_contribution_month(month, company='', only_employee_id=None
         rows.append(row)
         validations.extend({'employee': employee, 'company': label, 'message': issue} for issue in issues)
     return {
-        'month': month, 'calculator': calculator, 'setting': calculator.setting,
+        'month': month, 'month_end': next_month - timedelta(days=1),
+        'calculator': calculator, 'setting': calculator.setting,
         'cutoff_dates': cutoff_dates, 'rows': rows, 'validations': validations,
         'portal': GovPortalPaymentService.summarize(rows),
         'labor': GovLaborCostService.summarize(rows),
@@ -2126,7 +2164,7 @@ def gov_require_csrf():
         abort(400)
 
 
-def gov_page_context(view):
+def gov_page_context(view, project_open_today=False):
     month = gov_month_from_request()
     company = gov_company_from_request()
     employee_id = request.args.get('employee_id', type=int)
@@ -2134,14 +2172,14 @@ def gov_page_context(view):
         employee for employee in Employee.query.order_by(
             Employee.company, Employee.last_name, Employee.first_name
         ).all()
-        if 'admin' not in str(employee.role or '').lower()
+        if 'admin' not in str(employee.role or '').lower() and not employee.registration_pending
         and (not company or gov_company_label(employee) == company)
     ]
     selected_employee = next((employee for employee in employees if employee.id == employee_id), None)
     if selected_employee is None:
         employee_id = None
     try:
-        data = build_government_contribution_month(month, company, employee_id)
+        data = build_government_contribution_month(month, company, employee_id, project_open_today)
         error = None
     except ContributionSettingsError as exc:
         logger.warning('Government contribution settings error: %s', exc)
@@ -2224,10 +2262,10 @@ def gov_report_table(report, data, employee=None):
     rows = data['rows'] if data else []
     name = lambda row: row['employee'].full_name()
     if report == 'register':
-        headers = ['Employee No', 'Employee', 'Company', 'Daily Rate', 'Days Worked', 'Actual Earnings',
+        headers = ['Employee No', 'Employee', 'Company', 'Daily Rate', 'Days Worked', 'Calendar Basic Earnings (No OT)',
                    'SSS Bracket', 'SSS MSC', 'SSS EE', 'SSS ER', 'EC', 'SSS Total',
                    'PhilHealth Basis', 'PhilHealth EE', 'PhilHealth ER', 'PhilHealth Total',
-                   'Pag-IBIG EE', 'Pag-IBIG ER', 'Pag-IBIG Total', 'Grand Total Payable', 'Issues']
+                   'Pag-IBIG EE', 'Pag-IBIG ER', 'Pag-IBIG Total', 'Estimated Contribution Total', 'Issues']
         body = [[
             row['employee'].id, name(row), row['company'], row['daily_rate'], row['days_worked'],
             row['actual_earnings'],
@@ -2240,36 +2278,53 @@ def gov_report_table(report, data, employee=None):
             '; '.join(row['issues']),
         ] for row in rows]
     elif report == 'sss':
-        headers = ['Employee', 'SSS Number', 'Actual Monthly Compensation', 'Salary Bracket', 'MSC',
-                   'MPF Portion of MSC', 'Employee Share', 'Employer Share', 'EC', 'Total SSS']
+        headers = ['Employee', 'SSS Number', 'SSS Preview Basis (No OT)', 'Salary Bracket', 'MSC',
+                   'MPF Portion of MSC', 'Employee Share', 'Employer Share', 'EC', 'Estimated Total', 'Issues']
         body = [[
-            name(row), row['employee'].sss or '', row['actual_earnings'],
+            name(row), row['employee'].sss or '', row['result'].sss.compensation if row['result'] else '',
             row['result'].sss.bracket_label if row['result'] else 'Manual / invalid',
             row['result'].sss.msc if row['result'] else '', row['result'].sss.mpf_msc if row['result'] else '',
             row['sss_ee'], row['sss_er'], row['sss_ec'], row['sss_ee'] + row['sss_er'] + row['sss_ec'],
+            '; '.join(row['issues']),
         ] for row in rows]
+        if rows:
+            body.append(['ESTIMATED TOTAL (listed)', '', '', '', '', '',
+                         sum((row['sss_ee'] for row in rows), gov_money(0)),
+                         sum((row['sss_er'] for row in rows), gov_money(0)),
+                         sum((row['sss_ec'] for row in rows), gov_money(0)),
+                         sum((row['sss_ee'] + row['sss_er'] + row['sss_ec'] for row in rows), gov_money(0)), ''])
     elif report == 'philhealth':
         headers = ['Employee', 'PhilHealth Number', 'Daily Rate', 'Workweek', 'EMR',
-                   'Monthly Basic Salary', 'Rate', 'Employee Share', 'Employer Share', 'Total PhilHealth']
+                   'Monthly Basic Salary', 'Rate', 'Employee Share', 'Employer Share', 'Estimated Total', 'Issues']
         body = [[
             name(row), row['employee'].philhealth or '', row['daily_rate'],
             f"{row['result'].philhealth.workweek}-day" if row['result'] else 'Manual',
             row['result'].philhealth.emr if row['result'] else '',
             row['result'].philhealth.basis if row['result'] else '',
             f"{row['result'].philhealth.rate * 100:.2f}%" if row['result'] else '',
-            row['ph_ee'], row['ph_er'], row['ph_ee'] + row['ph_er'],
+            row['ph_ee'], row['ph_er'], row['ph_ee'] + row['ph_er'], '; '.join(row['issues']),
         ] for row in rows]
+        if rows:
+            body.append(['ESTIMATED TOTAL (listed)', '', '', '', '', '', '',
+                         sum((row['ph_ee'] for row in rows), gov_money(0)),
+                         sum((row['ph_er'] for row in rows), gov_money(0)),
+                         sum((row['ph_ee'] + row['ph_er'] for row in rows), gov_money(0)), ''])
     elif report == 'pagibig':
-        headers = ['Employee', 'Pag-IBIG MID', 'Monthly Compensation', 'Fund Salary',
-                   'Employee Share', 'Employer Share', 'Total Pag-IBIG']
+        headers = ['Employee', 'Pag-IBIG MID', 'Calendar Basic Earnings (No OT)', 'Fund Salary',
+                   'Employee Share', 'Employer Share', 'Estimated Total', 'Issues']
         body = [[
             name(row), row['employee'].pagibig or '', row['actual_earnings'],
             row['result'].pagibig.fund_salary if row['result'] else '',
-            row['pi_ee'], row['pi_er'], row['pi_ee'] + row['pi_er'],
+            row['pi_ee'], row['pi_er'], row['pi_ee'] + row['pi_er'], '; '.join(row['issues']),
         ] for row in rows]
+        if rows:
+            body.append(['ESTIMATED TOTAL (listed)', '', '', '',
+                         sum((row['pi_ee'] for row in rows), gov_money(0)),
+                         sum((row['pi_er'] for row in rows), gov_money(0)),
+                         sum((row['pi_ee'] + row['pi_er'] for row in rows), gov_money(0)), ''])
     elif report in ('remittance', 'payment'):
-        headers = ['Employer', 'Agency', 'Employee Share', 'Employer Share', 'EC', 'Grand Total Due',
-                   'Already Deducted from Employees (EE)']
+        headers = ['Employer', 'Agency', 'Employee Share', 'Employer Share', 'EC', 'Estimated Contribution Total',
+                   'Saved EE (Cutoff Start Month; Includes Drafts)']
         body = []
         groups = list(data['portal']['companies'].items()) + [('ALL COMPANIES', data['portal']['overall'])]
         for label, totals in groups:
@@ -2278,8 +2333,8 @@ def gov_report_table(report, data, employee=None):
             body.append([label, 'Pag-IBIG', totals['pagibig']['ee'], totals['pagibig']['er'], '', totals['pagibig']['total'], ''])
             body.append([label, 'TOTAL', totals['employee_share'], totals['employer_share'], '', totals['overall'], totals['deducted_ee']])
     elif report in ('labor', 'liability', 'cost_per_employee'):
-        headers = ['Employee', 'Company', 'Gross Pay', 'SSS ER', 'EC', 'PhilHealth ER', 'Pag-IBIG ER',
-                   'Employer Contributions', 'Total Government Liability', 'True Cost to Company']
+        headers = ['Employee', 'Company', 'Cutoff Gross or Basic Estimate', 'SSS ER', 'EC', 'PhilHealth ER', 'Pag-IBIG ER',
+                   'Employer Contributions', 'Estimated Government Liability', 'Mixed-Period Cost Estimate']
         body = [[
             name(row), row['company'], row['gross_pay'], row['sss_er'], row['sss_ec'], row['ph_er'],
             row['pi_er'], row['employer_share'], row['remittance_total'], row['true_cost'],
@@ -2289,8 +2344,8 @@ def gov_report_table(report, data, employee=None):
                      labor['ph_er'], labor['pi_er'], labor['employer_contributions'],
                      labor['government_liability'], labor['labor_cost']])
     elif report == 'history' and employee is not None:
-        headers = ['Month', 'Actual Earnings', 'SSS EE', 'SSS ER', 'EC', 'PhilHealth EE', 'PhilHealth ER',
-                   'Pag-IBIG EE', 'Pag-IBIG ER', 'Total Remittance', 'EE Deducted in Payroll', 'EE Difference']
+        headers = ['Month', 'Calendar Basic Earnings (No OT)', 'SSS EE', 'SSS ER', 'EC', 'PhilHealth EE', 'PhilHealth ER',
+                   'Pag-IBIG EE', 'Pag-IBIG ER', 'Estimated Remittance', 'Saved EE (Cutoff Start Month)', 'Calendar EE Reconciliation']
         body = []
         for item in gov_employee_history(employee):
             row = item['row']
@@ -2299,7 +2354,7 @@ def gov_report_table(report, data, employee=None):
                 continue
             body.append([f"{item['month']:%B %Y}", row['actual_earnings'], row['sss_ee'], row['sss_er'], row['sss_ec'],
                          row['ph_ee'], row['ph_er'], row['pi_ee'], row['pi_er'], row['remittance_total'],
-                         row['deducted_ee'], row['ee_difference']])
+                         row['deducted_ee'], 'Requires review'])
     else:
         abort(404)
     return headers, body
@@ -2320,12 +2375,27 @@ def government_contribution_export():
         data = None
         subtitle = f'{employee.full_name()} - {gov_company_label(employee)}'
     else:
-        context = gov_page_context('export')
+        project_open_today = (
+            report in ('sss', 'philhealth', 'pagibig') and fmt == 'pdf'
+            and request.args.get('project_open_today') == '1'
+        )
+        context = gov_page_context('export', project_open_today=project_open_today)
         if context['data'] is None:
             flash(context['settings_error'], 'danger')
             return redirect(url_for('government_contributions'))
         data = context['data']
         subtitle = f"{context['month']:%B %Y} - {context['company'] or 'All companies'}"
+        if project_open_today:
+            projected = [row for row in data['rows'] if row['projected_date']]
+            if projected:
+                subtitle += f" | Estimate: {projected[0]['projected_date']:%b %d} open clock-ins assumed 8 hours for {len(projected)} staff."
+            else:
+                subtitle += ' | No open clock-ins projected.'
+    subtitle += (
+        ' | Calendar basic earnings exclude OT; SSS is a company preview, verify with SSS.'
+        ' Saved payroll is grouped by cutoff start month and may include drafts or cross-month days.'
+        ' Calendar-month deductions require review; verify agency amounts before payment.'
+    )
     headers, body = gov_report_table(report, data, employee)
     buffer, mimetype, extension = GovReportsService.export(GOV_REPORTS[report], subtitle, headers, body, fmt)
     stamp = f"{employee.id}" if employee else f"{gov_month_from_request():%Y-%m}"
@@ -2698,7 +2768,8 @@ def forgot_password():
     if request.method == 'POST':
         email = request.form.get('email', '').strip().casefold()
         emp = Employee.query.filter(
-            db.func.lower(Employee.email) == email
+            db.func.lower(Employee.email) == email, Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False),
         ).first()
 
         if emp and emp.email:
@@ -2739,7 +2810,10 @@ def forgot_password():
 @app.route('/reset_password/<token>', methods=['GET', 'POST'])
 def reset_password(token):
     reset_token = PasswordResetToken.query.filter_by(token=token, used=False).first()
-    if not reset_token or reset_token.expires_at < datetime.utcnow():
+    if (
+        not reset_token or reset_token.expires_at < datetime.utcnow()
+        or reset_token.employee.is_archived or reset_token.employee.registration_pending
+    ):
         flash("Invalid or expired reset link.", "danger")
         return redirect(url_for('forgot_password'))
 
@@ -2773,10 +2847,19 @@ def check_authentication():
 # ------------------ REGISTER EMP ADMIN ------------------
 from werkzeug.security import generate_password_hash
 
+
+def registration_csrf_token():
+    return session.setdefault('registration_csrf', secrets.token_urlsafe(32))
+
+
 @app.route('/register', methods=['GET','POST'])
 def register():
     job_descriptions = JobDescriptionOption.query.order_by(JobDescriptionOption.name.asc()).all()
     if request.method == 'POST':
+        if not secrets.compare_digest(
+            registration_csrf_token().encode(), request.form.get('csrf_token', '').encode()
+        ):
+            abort(400)
         required_fields = {
             'First name': request.form.get('first_name', '').strip(),
             'Last name': request.form.get('last_name', '').strip(),
@@ -2812,8 +2895,8 @@ def register():
         if not has_strong_password(required_fields['Password']):
             flash('Password must have at least 8 characters, including uppercase, lowercase, a number, and a special character.', 'danger')
             return redirect(url_for('register'))
-        if required_fields['Role'] not in {'staff', 'admin'}:
-            flash('Please select a valid role.', 'danger')
+        if required_fields['Role'] != 'staff':
+            flash('Public registration is available for staff accounts only.', 'danger')
             return redirect(url_for('register'))
         employment_status = next(
             (
@@ -2838,10 +2921,9 @@ def register():
             return redirect(url_for('register'))
 
         file = request.files.get('profile_pic')
-        filename = None
         if file and file.filename != '':
-            filename = secure_filename(file.filename)
-            file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+            flash('Upload a profile picture after your registration has been approved.', 'danger')
+            return redirect(url_for('register'))
 
         try:
             date_started_val = datetime.strptime(required_fields['Date started'], '%Y-%m-%d').date()
@@ -2865,6 +2947,7 @@ def register():
             suffix_name=format_suffix_name(request.form.get('suffix_name')) or None,
             dob=dob_val,
             role=required_fields['Role'],
+            registration_pending=True,
             job_description=required_fields['Job description'],
             employment_status=employment_status,
             payroll_attendance_exempt=is_owner_admin_identity(
@@ -2883,7 +2966,6 @@ def register():
             emergency_person=required_fields['Emergency person'],
             emergency_contact=required_fields['Emergency contact'],
             emergency_address=emergency_address,
-            profile_pic=filename,
             address=emp_address
         )
         
@@ -2895,13 +2977,14 @@ def register():
             logger.exception('Could not register employee with email %s', email)
             flash('Registration could not be completed. Please try again.', 'danger')
             return redirect(url_for('register'))
-        flash("🎉 Congratulations! You are now registered.", "success")
+        flash("Registration submitted. An administrator must approve your account before you can sign in.", "success")
         return redirect(url_for('login'))
 
     return render_template(
         "register.html",
         job_descriptions=job_descriptions,
         employment_statuses=EMPLOYMENT_STATUSES,
+        registration_csrf=registration_csrf_token(),
     )
 
 
@@ -3832,56 +3915,98 @@ def download_employee_document(document_id):
     return send_file(path, as_attachment=True, download_name=document.original_filename)
 
 
-@app.route('/admin/delete_employee/<int:employee_id>', methods=['POST'])
-@login_required
-def delete_employee(employee_id):
+def employee_archive_csrf_token():
+    return session.setdefault('employee_archive_csrf', secrets.token_urlsafe(32))
+
+
+def employee_archive_action(employee_id, archive):
     if 'admin' not in current_user.role.lower():
         return 'Access denied', 403
+    if not secrets.compare_digest(
+        employee_archive_csrf_token().encode(), request.form.get('csrf_token', '').encode()
+    ):
+        abort(400)
     if current_user.id == employee_id:
-        flash('❌ You cannot delete your own admin account.', 'danger')
+        flash('You cannot archive your own admin account.', 'danger')
         return redirect(url_for('dashboard_admin'))
-    if AttendanceReconciliation.query.filter(
-        (AttendanceReconciliation.employee_id == employee_id)
-        | (AttendanceReconciliation.performed_by == employee_id)
-    ).first():
-        flash(
-            'This account has preserved attendance reconciliation history and cannot be deleted. '
-            'Deactivate the account instead.',
-            'danger',
-        )
-        return redirect(url_for('dashboard_admin'))
-
+    employee = db.get_or_404(Employee, employee_id)
     try:
-        employee = db.session.execute(
-            db.select(Employee.id, Employee.first_name, Employee.last_name).where(Employee.id == employee_id)
-        ).one_or_none()
-        if employee is None:
-            abort(404)
-
-        inspector = inspect(db.engine)
-        metadata = MetaData()
-        for table_name in inspector.get_table_names():
-            foreign_keys = inspector.get_foreign_keys(table_name)
-            employee_columns = [
-                column
-                for foreign_key in foreign_keys
-                if foreign_key.get("referred_table") == "employees"
-                for column in foreign_key.get("constrained_columns", [])
-            ]
-            if not employee_columns:
-                continue
-            table = SQLAlchemyTable(table_name, metadata, autoload_with=db.engine)
-            for column_name in employee_columns:
-                db.session.execute(table.delete().where(table.c[column_name] == employee_id))
-
-        db.session.execute(Employee.__table__.delete().where(Employee.id == employee_id))
+        lock_attendance_employee(employee.id)
+        db.session.refresh(employee)
+        if employee.is_archived == archive:
+            db.session.rollback()
+            flash('This account is already archived.' if archive else 'This account is already active.', 'warning')
+            return redirect(url_for('dashboard_admin'))
+        employee.is_archived = archive
+        employee.archived_at = datetime.utcnow() if archive else None
+        if archive:
+            PasswordResetToken.query.filter_by(employee_id=employee_id, used=False).update(
+                {'used': True}, synchronize_session=False
+            )
+        action = 'Archived' if archive else 'Restored'
+        db.session.add(AuditLog(
+            employee_id=current_user.id, employee_name=current_user.full_name(),
+            company=current_user.company, action=f'{action} employee #{employee_id}',
+            path=request.path, ip_address=request.remote_addr, status_code=302,
+        ))
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        logger.exception('Could not delete employee %s because related records remain.', employee_id)
-        flash('❌ Employee cannot be deleted because related records are still linked.', 'danger')
+        logger.exception('Could not change archive status for employee %s', employee_id)
+        flash('Could not update the account. No changes were saved.', 'danger')
         return redirect(url_for('dashboard_admin'))
-    flash(f'✅ Employee {employee.first_name} {employee.last_name} and related records were deleted.', 'success')
+    if archive:
+        message = 'archived; login disabled'
+    elif employee.registration_pending:
+        message = 'restored; registration still requires approval'
+    else:
+        message = 'restored'
+    flash(f'{employee.full_name()} {message}. Payroll and attendance records were retained.', 'success')
+    return redirect(url_for('dashboard_admin'))
+
+
+@app.route('/admin/delete_employee/<int:employee_id>', methods=['POST'])
+@login_required
+def delete_employee(employee_id):
+    return employee_archive_action(employee_id, True)
+
+
+@app.route('/admin/restore_employee/<int:employee_id>', methods=['POST'])
+@login_required
+def restore_employee(employee_id):
+    return employee_archive_action(employee_id, False)
+
+
+@app.route('/admin/approve_employee/<int:employee_id>', methods=['POST'])
+@login_required
+def approve_employee(employee_id):
+    if 'admin' not in current_user.role.lower():
+        return 'Access denied', 403
+    if not secrets.compare_digest(
+        employee_archive_csrf_token().encode(), request.form.get('csrf_token', '').encode()
+    ):
+        abort(400)
+    employee = db.get_or_404(Employee, employee_id)
+    try:
+        lock_attendance_employee(employee.id)
+        db.session.refresh(employee)
+        if employee.is_archived or not employee.registration_pending or str(employee.role or '').lower() != 'staff':
+            db.session.rollback()
+            flash('Only a pending, non-archived staff account can be approved.', 'warning')
+            return redirect(url_for('dashboard_admin'))
+        employee.registration_pending = False
+        db.session.add(AuditLog(
+            employee_id=current_user.id, employee_name=current_user.full_name(),
+            company=current_user.company, action=f'Approved staff registration #{employee_id}',
+            path=request.path, ip_address=request.remote_addr, status_code=302,
+        ))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not approve staff registration %s', employee_id)
+        flash('Registration could not be approved. No changes were saved.', 'danger')
+        return redirect(url_for('dashboard_admin'))
+    flash(f'{employee.full_name()} was approved and can now sign in.', 'success')
     return redirect(url_for('dashboard_admin'))
 
 # ------------------ ATTENDANCE REPORT ------------------
@@ -4904,7 +5029,9 @@ def dashboard_admin():
     if selected_company not in ('', 'Auto Expert', 'Trece-Uno'):
         flash('Select a valid company.', 'danger')
         return redirect(url_for('dashboard_admin'))
-    company_employees = Employee.query
+    company_employees = Employee.query.filter(
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False)
+    )
     if selected_company == 'Trece-Uno':
         company_employees = company_employees.filter(Employee.company.in_(['Trece', 'Trece-Uno']))
     elif selected_company:
@@ -4965,8 +5092,25 @@ def dashboard_admin():
         return redirect(url_for('dashboard_admin'))
 
     # Dashboard data
-    trece_employees = Employee.query.filter(Employee.company.in_(["Trece-Uno", "Trece"])).all()
-    auto_employees = Employee.query.filter_by(company="Auto Expert").all()
+    trece_employees = Employee.query.filter(
+        Employee.company.in_(["Trece-Uno", "Trece"]), Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
+    ).all()
+    auto_employees = Employee.query.filter_by(
+        company="Auto Expert", is_archived=False, registration_pending=False
+    ).all()
+    archived_query = Employee.query.filter(Employee.is_archived.is_(True))
+    pending_query = Employee.query.filter(
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(True)
+    )
+    if selected_company == 'Trece-Uno':
+        archived_query = archived_query.filter(Employee.company.in_(['Trece', 'Trece-Uno']))
+        pending_query = pending_query.filter(Employee.company.in_(['Trece', 'Trece-Uno']))
+    elif selected_company:
+        archived_query = archived_query.filter_by(company=selected_company)
+        pending_query = pending_query.filter_by(company=selected_company)
+    archived_employees = archived_query.order_by(Employee.last_name, Employee.first_name).all()
+    pending_employees = pending_query.order_by(Employee.registered_at, Employee.id).all()
     if selected_company == 'Auto Expert':
         trece_employees = []
     elif selected_company == 'Trece-Uno':
@@ -4976,6 +5120,8 @@ def dashboard_admin():
     unread_count = Bulletin.query.count()
     total_employees = Employee.query.filter(
         Employee.id.in_(employee_ids) if employee_ids is not None else db.true(),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.role.ilike('%staff%'),
         Employee.first_name.isnot(None),
         Employee.first_name != '',
@@ -5050,6 +5196,9 @@ def dashboard_admin():
         "dashboard_admin.html",
         trece_employees=trece_employees,
         auto_employees=auto_employees,
+        archived_employees=archived_employees,
+        pending_employees=pending_employees,
+        employee_archive_csrf=employee_archive_csrf_token(),
         trece_leaves=trece_leaves,
         auto_leaves=auto_leaves,
         unread_count=unread_count,
@@ -6970,7 +7119,7 @@ def attendance_issue_rows(employee, cutoff_start, cutoff_end):
     ]
 
 
-def build_company_payroll_summary(company, cutoff_start, cutoff_end, include_admins=False):
+def build_company_payroll_summary(company, cutoff_start, cutoff_end, include_admins=False, active_only=False):
     if include_admins:
         company_filter = (
             Employee.company.in_(['Trece', 'Trece-Uno'])
@@ -6980,13 +7129,22 @@ def build_company_payroll_summary(company, cutoff_start, cutoff_end, include_adm
         employees = Employee.query.filter(
             company_filter,
             Employee.payroll_attendance_exempt.is_(False),
+            Employee.registration_pending.is_(False),
         ).order_by(Employee.last_name, Employee.first_name).all()
     else:
-        employees = Employee.query.filter(company_employee_filter(company)).order_by(
+        employees = Employee.query.filter(
+            company_employee_filter(company), Employee.registration_pending.is_(False)
+        ).order_by(
             Employee.last_name, Employee.first_name
         ).all()
     rows = []
     for emp in employees:
+        if emp.is_archived:
+            if active_only or not emp.archived_at:
+                continue
+            archived_date = emp.archived_at.replace(tzinfo=timezone.utc).astimezone(MANILA).date()
+            if cutoff_end > archived_date:
+                continue
         attendance = payroll_attendance_records(emp, cutoff_start, cutoff_end)
         daily_rate = float(emp.daily_rate or 0)
         basic_pay = sum(regular_day_pay(record, daily_rate) for record in attendance)
@@ -8302,6 +8460,7 @@ def staff_messages():
             recipient = Employee.query.filter(
                 Employee.id == recipient_id,
                 Employee.role.ilike('%staff%'),
+                Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
             ).first() if recipient_id is not None else None
             if recipient is None:
                 flash('Choose one valid staff member for a private message.', 'danger')
@@ -8309,7 +8468,10 @@ def staff_messages():
             recipients = [recipient]
         else:
             if request.form.get('send_to_all') == '1':
-                recipients = Employee.query.filter(Employee.role.ilike('%staff%')).order_by(
+                recipients = Employee.query.filter(
+                    Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+                    Employee.registration_pending.is_(False),
+                ).order_by(
                     Employee.last_name, Employee.first_name,
                 ).all()
             else:
@@ -8324,6 +8486,7 @@ def staff_messages():
                 recipients = Employee.query.filter(
                     Employee.id.in_(recipient_ids),
                     Employee.role.ilike('%staff%'),
+                    Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
                 ).order_by(Employee.last_name, Employee.first_name).all()
                 if len(recipients) != len(recipient_ids):
                     flash('Announcements can only be sent to staff accounts.', 'danger')
@@ -8347,7 +8510,10 @@ def staff_messages():
         return redirect(url_for('staff_messages'))
 
     if is_admin:
-        staff_members = Employee.query.filter(Employee.role.ilike('%staff%')).order_by(
+        staff_members = Employee.query.filter(
+            Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False),
+        ).order_by(
             Employee.last_name, Employee.first_name,
         ).all()
         sent_messages = StaffMessage.query.filter_by(sender_id=current_user.id).order_by(
@@ -8560,7 +8726,11 @@ def mark_payroll_summary_paid():
         abort(400)
     cutoff_start, cutoff_end = completed_cutoff()
     try:
-        for row in build_company_payroll_summary(company, cutoff_start, cutoff_end):
+        for row in build_company_payroll_summary(company, cutoff_start, cutoff_end, active_only=True):
+            lock_attendance_employee(row['employee'].id)
+            db.session.refresh(row['employee'])
+            if row['employee'].is_archived or row['employee'].registration_pending:
+                continue
             record = row['payroll_record'] or Payroll(
                 employee_id=row['employee'].id,
                 cutoff_start=cutoff_start,
@@ -11013,25 +11183,35 @@ def auto_finalize_ready_payroll(today=None):
     cutoff_end = cutoff_start + timedelta(days=7)
     finalized, skipped = [], {}
     employees = Employee.query.filter(
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.payroll_attendance_exempt.is_(False),
         Employee.first_name.isnot(None), Employee.first_name != '',
         Employee.last_name.isnot(None), Employee.last_name != '',
     ).order_by(Employee.id).all()
     for employee in employees:
         try:
+            lock_attendance_employee(employee.id)
+            db.session.refresh(employee)
+            if employee.is_archived or employee.registration_pending:
+                db.session.rollback()
+                continue
             records = Payroll.query.filter_by(
                 employee_id=employee.id, cutoff_start=cutoff_start,
                 cutoff_end=cutoff_end - timedelta(days=1),
             ).all()
             if len(records) > 1:
                 skipped[employee.full_name()] = ['Multiple payroll records']
+                db.session.rollback()
                 continue
             record = records[0] if records else None
             if record is not None and record.is_paid:
+                db.session.rollback()
                 continue
             reasons = payroll_auto_finalize_blockers(employee, cutoff_start, cutoff_end)
             if reasons:
                 skipped[employee.full_name()] = reasons
+                db.session.rollback()
                 continue
             if record is None:
                 record = Payroll(employee_id=employee.id, cutoff_start=cutoff_start,
@@ -11651,14 +11831,18 @@ def payroll_dashboard():
                 'payroll_dashboard',
                 cutoff_start=cutoff_start.isoformat(),
             ))
-        employees_query = Employee.query.order_by(
+        employees_query = Employee.query.filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False)
+        ).order_by(
             Employee.role.ilike('%admin%'), Employee.last_name, Employee.first_name
         )
         if save_employee_id is not None:
             employees_query = employees_query.filter(Employee.id == save_employee_id)
             if not employees_query.first():
                 abort(404)
-            employees_query = Employee.query.filter_by(id=save_employee_id)
+            employees_query = Employee.query.filter_by(
+                id=save_employee_id, is_archived=False, registration_pending=False
+            )
         for emp in employees_query.all():
             payroll_record = None
             daily_rate = request.form.get(f'daily_rate_{emp.id}')
@@ -11779,6 +11963,8 @@ def payroll_dashboard():
     employees = Employee.query.order_by(
         Employee.role.ilike('%admin%'), Employee.last_name, Employee.first_name
     ).filter(
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.payroll_attendance_exempt.is_(False),
         Employee.first_name.isnot(None),
         Employee.first_name != '',

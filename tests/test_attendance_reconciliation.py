@@ -288,7 +288,7 @@ def test_commit_failure_rolls_back_originals_and_archive(case):
 
 
 @pytest.mark.parametrize("employee_key", ["admin", "staff"])
-def test_employee_deletion_cannot_erase_reconciliation_history(case, employee_key):
+def test_employee_archive_preserves_reconciliation_history(case, employee_key):
     assert preview(case).status_code == 200
     assert confirm(case).status_code == 302
     if employee_key == "admin":
@@ -299,10 +299,14 @@ def test_employee_deletion_cannot_erase_reconciliation_history(case, employee_ke
             db.session.commit()
         with case["client"].session_transaction() as session:
             session["_user_id"] = str(case["staff"])
-    response = case["client"].post(f'/admin/delete_employee/{case[employee_key]}')
+    with case["client"].session_transaction() as session:
+        session["employee_archive_csrf"] = "test-token"
+    response = case["client"].post(
+        f'/admin/delete_employee/{case[employee_key]}', data={"csrf_token": "test-token"}
+    )
     assert response.status_code == 302
     with app.app_context():
-        assert db.session.get(Employee, case[employee_key]) is not None
+        assert db.session.get(Employee, case[employee_key]).is_archived
         assert AttendanceReconciliation.query.filter_by(employee_id=case["staff"]).count() == 1
 
 

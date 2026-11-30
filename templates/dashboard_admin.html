@@ -304,6 +304,28 @@
 
   <!-- Employees Tab -->
   <div id="employees" class="tab-content active">
+    <details class="card"{% if pending_employees %} open{% endif %}>
+      <summary>Pending staff registrations ({{ pending_employees|length }})</summary>
+      <p>Verify the person's identity through a trusted channel before approval. Pending accounts cannot sign in.</p>
+      <div class="admin-table-scroll" role="region" aria-label="Pending staff registrations" tabindex="0">
+        <table>
+          <tr><th>Name</th><th>Company</th><th>Job Description</th><th>Email</th><th>Registered</th><th>Action</th></tr>
+          {% for emp in pending_employees %}
+          <tr>
+            <td><a href="{{ url_for('profile', user_id=emp.id) }}">{{ emp.full_name() }}</a></td>
+            <td>{{ emp.company or 'N/A' }}</td><td>{{ emp.job_description or 'N/A' }}</td>
+            <td>{{ emp.email or 'N/A' }}</td><td>{{ emp.registered_at | manila_datetime }}</td>
+            <td>
+              <form method="POST" action="{{ url_for('approve_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Have you verified this person? Approving allows staff login.');"><input type="hidden" name="csrf_token" value="{{ employee_archive_csrf }}"><button type="submit" class="btn">Approve</button></form>
+              <form method="POST" action="{{ url_for('delete_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Archive this pending registration?');"><input type="hidden" name="csrf_token" value="{{ employee_archive_csrf }}"><button type="submit" class="btn btn-danger">Archive</button></form>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6">No pending registrations.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    </details>
     <details class="card"{% if selected_company %} open{% endif %}>
     <summary>Employee directory &amp; attendance records</summary>
     {% if not selected_company or selected_company == 'Trece-Uno' %}
@@ -323,7 +345,7 @@
           <td>{{ attendance_item.record.clock_in.strftime('%I:%M %p') if attendance_item and attendance_item.record and attendance_item.record.clock_in else '—' }}</td>
           <td>{{ attendance_item.record.clock_out.strftime('%I:%M %p') if attendance_item and attendance_item.record and attendance_item.record.clock_out else '—' }}</td>
           <td>{{ attendance_item.status if attendance_item else 'No Record' }}</td>
-          <td><a href="{{ url_for('attendance', employee_id=emp.id) }}" class="btn">Attendance</a> <form method="POST" action="{{ url_for('delete_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Delete this employee and all related HRIS records?');"><button type="submit" class="btn btn-danger">Delete</button></form></td>
+          <td><a href="{{ url_for('attendance', employee_id=emp.id) }}" class="btn">Attendance</a> <form method="POST" action="{{ url_for('delete_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Archive this account and disable login? Payroll and attendance will be retained.');"><input type="hidden" name="csrf_token" value="{{ employee_archive_csrf }}"><button type="submit" class="btn btn-danger">Archive</button></form></td>
         </tr>
         {% endfor %}
       </table>
@@ -347,13 +369,32 @@
           <td>{{ attendance_item.record.clock_in.strftime('%I:%M %p') if attendance_item and attendance_item.record and attendance_item.record.clock_in else '—' }}</td>
           <td>{{ attendance_item.record.clock_out.strftime('%I:%M %p') if attendance_item and attendance_item.record and attendance_item.record.clock_out else '—' }}</td>
           <td>{{ attendance_item.status if attendance_item else 'No Record' }}</td>
-          <td><a href="{{ url_for('attendance', employee_id=emp.id) }}" class="btn">Attendance</a> <form method="POST" action="{{ url_for('delete_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Delete this employee and all related HRIS records?');"><button type="submit" class="btn btn-danger">Delete</button></form></td>
+          <td><a href="{{ url_for('attendance', employee_id=emp.id) }}" class="btn">Attendance</a> <form method="POST" action="{{ url_for('delete_employee', employee_id=emp.id) }}" style="display:inline" onsubmit="return confirm('Archive this account and disable login? Payroll and attendance will be retained.');"><input type="hidden" name="csrf_token" value="{{ employee_archive_csrf }}"><button type="submit" class="btn btn-danger">Archive</button></form></td>
         </tr>
         {% endfor %}
       </table>
       </div>
     </div>
     {% endif %}
+    </details>
+    <details class="card">
+      <summary>Archived accounts ({{ archived_employees|length }})</summary>
+      <p>Archived accounts cannot sign in. Payroll and attendance history are retained. Restored pending registrations still require approval.</p>
+      <div class="admin-table-scroll" role="region" aria-label="Archived accounts" tabindex="0">
+        <table>
+          <tr><th>Name</th><th>Company</th><th>Archived</th><th>Action</th></tr>
+          {% for emp in archived_employees %}
+          <tr>
+            <td><a href="{{ url_for('profile', user_id=emp.id) }}">{{ emp.full_name() }}</a></td>
+            <td>{{ emp.company or 'N/A' }}</td>
+            <td>{{ emp.archived_at | manila_datetime }}</td>
+            <td><form method="POST" action="{{ url_for('restore_employee', employee_id=emp.id) }}" onsubmit="return confirm('Restore this account? Pending registrations still require approval.');"><input type="hidden" name="csrf_token" value="{{ employee_archive_csrf }}"><button type="submit" class="btn">Restore</button></form></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4">No archived accounts.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
     </details>
   </div>
 
