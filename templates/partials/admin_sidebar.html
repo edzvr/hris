@@ -74,8 +74,8 @@
     #hris-global-sidebar { display:flex; align-items:center; gap:6px; min-height:64px; height:64px; padding:0 8px; overflow:visible; }
     #hris-global-sidebar .admin-topbar-header { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-width:0; min-height:64px; }
     #hris-global-sidebar .admin-topbar-title { display:none; }
-    #hris-global-sidebar .company-branding { display:flex; gap:4px; min-width:0; margin-right:0 !important; }
-    #hris-global-sidebar .company-branding img { width:64px; height:42px; }
+    #hris-global-sidebar .company-branding { display:flex; flex-wrap:nowrap; gap:4px; min-width:0; margin:0 !important; }
+    #hris-global-sidebar .company-branding img { flex:0 0 64px; width:64px !important; max-width:64px; height:42px !important; }
     #admin-menu-toggle { display:block; flex:0 0 auto; min-height:44px; margin:0; padding:9px 13px; border:0; border-radius:6px; font-size:15px; font-weight:700; cursor:pointer; }
     #hris-global-sidebar nav { display:none; position:fixed; top:var(--admin-topbar-height); right:auto; bottom:0; left:0; z-index:10000; flex-direction:column; align-items:stretch; gap:6px; width:min(280px,85vw); min-width:0; max-height:calc(100dvh - var(--admin-topbar-height)); padding:12px; overflow-x:hidden; overflow-y:auto; background:var(--workspace-sidebar); box-shadow:0 8px 24px rgba(0,0,0,.2); -webkit-overflow-scrolling:touch; }
     #hris-global-sidebar.menu-open nav { display:flex; }
@@ -89,7 +89,7 @@
     #admin-menu-backdrop:not([hidden]) { display:block; position:fixed; inset:var(--admin-topbar-height) 0 0; z-index:9999; width:100%; height:calc(100% - var(--admin-topbar-height)); margin:0; padding:0; border:0; background:#0006; }
   }
   @media (max-width:360px) {
-    body.hris-admin-sidebar-page #hris-global-sidebar .company-branding img { width:56px; }
+    body.hris-admin-sidebar-page #hris-global-sidebar .company-branding img { flex-basis:56px; width:56px !important; max-width:56px; }
   }
 </style>
 {% set normalized_company = (workspace_company|default('', true)|trim|lower) %}

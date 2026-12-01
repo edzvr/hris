@@ -29,6 +29,7 @@ def test_admin_has_grouped_top_navigation_and_all_routes():
     assert '#hris-global-sidebar.menu-open nav { display:flex; }' in html
     assert '#admin-menu-backdrop:not([hidden])' in html
     assert 'if (mobileLayout.matches) closeMenu();' in html
+    assert '#hris-global-sidebar .company-branding img { flex:0 0 64px; width:64px !important;' in html
     assert 'if (activeGroup) activeGroup.open = true' not in html
     for heading in (
         "Payroll &amp; Contributions", "People &amp; Attendance",
