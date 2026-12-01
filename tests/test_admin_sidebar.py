@@ -24,7 +24,11 @@ def test_admin_has_grouped_top_navigation_and_all_routes():
     assert 'class="admin-nav-dropdown"' in html
     assert 'padding-left:0 !important' in html
     assert 'new ResizeObserver' in html
-    assert "window.matchMedia('(max-width: 760px)')" in html
+    assert "window.matchMedia('(max-width: 900px)')" in html
+    assert 'id="admin-menu-toggle"' in html
+    assert '#hris-global-sidebar.menu-open nav { display:flex; }' in html
+    assert '#admin-menu-backdrop:not([hidden])' in html
+    assert 'if (mobileLayout.matches) closeMenu();' in html
     assert 'if (activeGroup) activeGroup.open = true' not in html
     for heading in (
         "Payroll &amp; Contributions", "People &amp; Attendance",

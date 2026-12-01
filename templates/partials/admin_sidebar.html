@@ -69,22 +69,27 @@
   #admin-menu-toggle { display: none; }
   #admin-menu-backdrop { display: none; }
   .hris-admin-sidebar-page .card { overflow-x: auto; }
-  @media (max-width:760px) {
-    body.hris-admin-sidebar-page { --admin-topbar-height:64px; }
-    #hris-global-sidebar { display:flex; gap:6px; min-height:64px; padding:0 6px; overflow:visible; }
-    #hris-global-sidebar .admin-topbar-header { gap:8px; }
+  @media (max-width:900px) {
+    body.hris-admin-sidebar-page { --admin-topbar-height:64px; padding-top:var(--admin-topbar-height) !important; }
+    #hris-global-sidebar { display:flex; align-items:center; gap:6px; min-height:64px; height:64px; padding:0 8px; overflow:visible; }
+    #hris-global-sidebar .admin-topbar-header { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-width:0; min-height:64px; }
     #hris-global-sidebar .admin-topbar-title { display:none; }
-    #hris-global-sidebar .company-branding { gap:4px; margin-right:0 !important; }
-    #hris-global-sidebar .company-branding img { width:72px; }
-    #admin-menu-toggle, #admin-menu-backdrop { display:none; }
-    #hris-global-sidebar nav { display:flex; flex-wrap:nowrap; min-width:0; overflow-x:auto; padding:6px 0; -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
-    #hris-global-sidebar .sidebar-quick-links { display:flex; }
-    #hris-global-sidebar summary, #hris-global-sidebar .sidebar-quick-link { min-height:44px; padding:8px 10px; }
-    #hris-global-sidebar .admin-nav-dropdown { top:var(--admin-topbar-height); width:min(260px, calc(100vw - 16px)); }
-    #hris-global-sidebar .sidebar-logout { margin-left:0; white-space:nowrap; }
+    #hris-global-sidebar .company-branding { display:flex; gap:4px; min-width:0; margin-right:0 !important; }
+    #hris-global-sidebar .company-branding img { width:64px; height:42px; }
+    #admin-menu-toggle { display:block; flex:0 0 auto; min-height:44px; margin:0; padding:9px 13px; border:0; border-radius:6px; font-size:15px; font-weight:700; cursor:pointer; }
+    #hris-global-sidebar nav { display:none; position:fixed; top:var(--admin-topbar-height); right:auto; bottom:0; left:0; z-index:10000; flex-direction:column; align-items:stretch; gap:6px; width:min(280px,85vw); min-width:0; max-height:calc(100dvh - var(--admin-topbar-height)); padding:12px; overflow-x:hidden; overflow-y:auto; background:var(--workspace-sidebar); box-shadow:0 8px 24px rgba(0,0,0,.2); -webkit-overflow-scrolling:touch; }
+    #hris-global-sidebar.menu-open nav { display:flex; }
+    #hris-global-sidebar nav .sidebar-quick-links { display:block; }
+    #hris-global-sidebar nav .sidebar-quick-link { display:flex; justify-content:flex-start; width:100%; min-height:44px; padding:10px 12px; }
+    #hris-global-sidebar nav details { width:100%; }
+    #hris-global-sidebar nav summary { min-height:44px; padding:10px 12px; white-space:normal; }
+    #hris-global-sidebar nav .admin-nav-dropdown { position:static; width:100%; max-height:none; margin-top:4px; padding:4px; border:0; border-radius:6px; background:rgba(255,255,255,.55); box-shadow:none; }
+    #hris-global-sidebar nav .admin-nav-dropdown a { min-height:44px; padding:10px 12px; }
+    #hris-global-sidebar .sidebar-logout { display:block; margin:4px 0 0; padding:10px 12px; min-height:44px; white-space:normal; }
+    #admin-menu-backdrop:not([hidden]) { display:block; position:fixed; inset:var(--admin-topbar-height) 0 0; z-index:9999; width:100%; height:calc(100% - var(--admin-topbar-height)); margin:0; padding:0; border:0; background:#0006; }
   }
   @media (max-width:360px) {
-    body.hris-admin-sidebar-page #hris-global-sidebar .company-branding img { width:62px; }
+    body.hris-admin-sidebar-page #hris-global-sidebar .company-branding img { width:56px; }
   }
 </style>
 {% set normalized_company = (workspace_company|default('', true)|trim|lower) %}
@@ -137,7 +142,7 @@
       backdrop.hidden = !open;
     });
     backdrop.addEventListener('click', closeMenu);
-    const mobileLayout = window.matchMedia('(max-width: 760px)');
+    const mobileLayout = window.matchMedia('(max-width: 900px)');
     mobileLayout.addEventListener('change', closeMenu);
     new ResizeObserver(() => {
       document.body.style.setProperty('--admin-topbar-height', sidebar.getBoundingClientRect().height + 'px');
@@ -176,6 +181,7 @@
     sidebar.querySelectorAll('a').forEach(link => {
       link.addEventListener('click', () => {
         const url = new URL(link.href);
+        if (mobileLayout.matches) closeMenu();
         if (url.pathname === location.pathname && url.hash && typeof showTab === 'function') {
           const target = document.getElementById(url.hash.slice(1));
           if (target && target.classList.contains('tab-content')) showTab(target.id);
