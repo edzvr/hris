@@ -12239,6 +12239,24 @@ def payroll_dashboard():
             "finalized_update": finalized_update,
         })
 
+    def payroll_company_order(row):
+        emp = row['emp']
+        company = str(emp.company or '').strip().casefold()
+        if company.startswith('trece'):
+            company_rank = 0
+        elif company.startswith('auto'):
+            company_rank = 1
+        else:
+            company_rank = 2
+        return (
+            0 if row['is_admin'] else 1,
+            company_rank,
+            str(emp.last_name or '').casefold(),
+            str(emp.first_name or '').casefold(),
+        )
+
+    payroll_data.sort(key=payroll_company_order)
+
     previous_cutoff_start = cutoff_start - timedelta(days=7)
     previous_cutoff_end = cutoff_end - timedelta(days=7)
     previous_payroll_records = Payroll.query.join(

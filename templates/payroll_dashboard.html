@@ -61,6 +61,7 @@
         input[type="number"] { width: 88px; }
         .payroll-cards { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; align-items:start; }
         .payroll-section { grid-column:1 / -1; margin:5px 0 0; font-size:15px; }
+        .payroll-company-section { grid-column:1 / -1; margin:6px 0 2px; padding:7px 10px; border-left:4px solid #176b9a; border-radius:5px; background:#eef4f8; color:#20364a; font-size:14px; }
         .payroll-row { display:grid; grid-template-columns:minmax(145px,1.1fr) minmax(180px,1.25fr) minmax(275px,1.9fr) minmax(205px,1.45fr) minmax(300px,2fr) minmax(130px,.95fr); gap:8px; align-items:center; min-width:0; min-height:184px; padding:8px; border:1px solid #d6e0e7; border-radius:10px; background:#fff; }
         .payroll-row.admin-row { border-color:#d8c6e4; background:#fcf9fe; }
         .payroll-card-identity, .payroll-card-summary { min-width:0; }
@@ -109,7 +110,24 @@
             .payroll-row { grid-template-columns:repeat(3,minmax(0,1fr)); min-height:0; }
         }
         @media(max-width:760px) {
+            body { padding:10px; }
+            h1 { font-size:21px; }
+            .page-header, .panel { padding:10px; }
+            .cutoff-form select { width:100%; min-width:0; }
+            .cutoff-form, .filter-grid { align-items:stretch; }
+            .cutoff-form label, .filter-grid label { width:100%; }
+            .bulk-toolbar { position:sticky; top:64px; padding:8px; }
+            .bulk-toolbar label { width:100%; }
+            .toolbar-actions { width:100%; }
+            .toolbar-actions button { flex:1 1 140px; min-height:44px; }
             .payroll-row { grid-template-columns:1fr; }
+            .payroll-card-header { align-items:flex-start; }
+            .payroll-card-header label { min-height:44px; align-items:center; }
+            .payroll-card-company { margin-left:28px; }
+            .payroll-status { margin-top:5px; }
+            .payroll-amounts { grid-template-columns:1fr 1fr; }
+            .payroll-amounts span { font-size:11px; }
+            .payroll-amounts strong { font-size:14px; }
             .payroll-breakdown { grid-template-columns:repeat(2,minmax(0,1fr)); }
             .payroll-quick-edit, .advanced-edit { padding:9px; }
             .payroll-quick-edit h3, .advanced-edit h3 { font-size:13px; }
@@ -297,7 +315,14 @@
         <div class="payroll-cards">
                 {% for p in payroll_data %}
                 {% if loop.first or p.is_admin != payroll_data[loop.index0 - 1].is_admin %}
-                <h3 class="payroll-section">{{ 'Admin Payroll - Confidential' if p.is_admin else 'Staff Payroll - Alphabetical' }}</h3>
+                <h3 class="payroll-section">{{ 'Admin Payroll - Confidential' if p.is_admin else 'Staff Payroll' }}</h3>
+                {% endif %}
+                {% if not p.is_admin and (
+                    loop.first
+                    or p.is_admin != payroll_data[loop.index0 - 1].is_admin
+                    or (p.emp.company or '') != (payroll_data[loop.index0 - 1].emp.company or '')
+                ) %}
+                <h4 class="payroll-company-section">{{ 'Trece-Uno' if p.emp.company and p.emp.company.lower().startswith('trece') else ('Auto Expert' if p.emp.company and p.emp.company.lower().startswith('auto') else (p.emp.company or 'Other Company')) }}</h4>
                 {% endif %}
                 <article class="payroll-row {{ 'admin-row' if p.is_admin else '' }}" data-employee="{{ p.emp.id }}" data-company="{{ 'trece' if p.emp.company and p.emp.company.lower().startswith('trece') else 'auto' }}" data-review="{{ 'review' if p.review_status == 'Needs Review' else 'ready' }}" aria-label="Payroll for {{ p.emp.first_name }} {{ p.emp.last_name }}">
                     <div class="payroll-card-identity">
