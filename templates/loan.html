@@ -85,6 +85,9 @@
     <div class="no-print">
         <h2>Apply for Loan</h2>
         <p><strong>Available Loan Limit:</strong> ₱{{ "%.2f"|format(remaining_limit) }}</p>
+        {% if remaining_limit <= 0 %}
+        <p><strong>Loan limit used:</strong> The current capped loan limit is already consumed. New applications need Admin approval as an exception.</p>
+        {% endif %}
         <form method="POST">
             <label>Amount (PHP)</label>
             <input type="number" name="amount" step="0.01" required>
@@ -176,6 +179,9 @@
             <td>
                 {% if l.status == "Approved" %}
                     <span style="color:green; font-weight:bold;">Approved</span>
+                    {% if l.remarks and l.remarks.startswith('Admin override approved:') %}
+                    <br><small style="color:#7a4b00;"><strong>Admin Exception Approved</strong><br>{{ l.remarks }}</small>
+                    {% endif %}
                 {% elif l.status == "Rejected" %}
                     <span style="color:red; font-weight:bold;">Rejected</span>
                 {% else %}

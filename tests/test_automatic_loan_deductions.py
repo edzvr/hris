@@ -63,6 +63,44 @@ def test_application_rejects_deductions_below_minimum_or_nonfinite(people, amoun
         assert Loan.query.filter_by(employee_id=people[1]).count() == 0
 
 
+def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(people):
+    admin_id, staff_id = people
+    staff = client_for(staff_id)
+    admin = client_for(admin_id)
+
+    with app.app_context():
+        employee = db.session.get(Employee, staff_id)
+        employee.loan_balance = 0
+        db.session.commit()
+
+    response = staff.post('/loan', data={
+        'amount': '50000',
+        'deduction_per_cutoff': '500',
+        'reason': 'Emergency exception',
+        'date_needed': '2026-10-12',
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert b'exceeds the available limit' in response.data
+
+    with app.app_context():
+        loan = Loan.query.filter_by(employee_id=staff_id, status='Pending').one()
+        loan_id = loan.id
+
+    assert admin.post(f'/approve_loan/{loan_id}').status_code == 302
+
+    with app.app_context():
+        approved = db.session.get(Loan, loan_id)
+        employee = db.session.get(Employee, staff_id)
+        assert approved.status == 'Approved'
+        assert approved.remarks.startswith('Admin override approved:')
+        assert employee.loan_balance == 50000
+        assert employee.loan_deduction_per_cutoff == 500
+
+    staff_page = staff.get('/loan')
+    assert b'Admin Exception Approved' in staff_page.data
+    assert b'capped at the remaining balance' in staff_page.data
+
+
 def test_selected_repayment_applies_once_and_additional_loan_keeps_one_deduction(people):
     admin_id, staff_id = people
     staff = client_for(staff_id)

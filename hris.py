@@ -12895,6 +12895,12 @@ def review_loan_request(loan_id, decision):
     loan_record.decision_date = datetime.utcnow()
     loan_record.approver = current_user.full_name()
     if decision == 'Approved':
+        available_limit = float(loan_limit_breakdown(employee)['remaining_limit'])
+        if float(loan_record.amount or 0) > available_limit:
+            loan_record.remarks = (
+                f'Admin override approved: requested PHP {float(loan_record.amount):,.2f}; '
+                f'available limit was PHP {available_limit:,.2f}.'
+            )
         apply_approved_loan_balance(loan_record)
     else:
         loan_record.remarks = reason
@@ -13161,37 +13167,44 @@ def loan():
         if float(emp.loan_balance or 0) > 0 and deduction_per_cutoff != float(emp.loan_deduction_per_cutoff or 500):
             flash('An additional loan keeps your existing deduction per cutoff; it does not add a second deduction.', 'danger')
             return redirect(url_for('loan'))
+        date_needed_str = request.form.get('date_needed')
+        try:
+            date_needed = datetime.strptime(date_needed_str, "%Y-%m-%d").date() if date_needed_str else None
+        except Exception:
+            flash("❌ Invalid date format for Date Needed.", "danger")
+            return redirect(url_for('loan'))
+
+        if date_needed is None:
+            flash("❌ Date Needed is required.", "danger")
+            return redirect(url_for('loan'))
+
+        new_loan = Loan(
+            employee_id=current_user.id,
+            amount=amount,
+            deduction_per_cutoff=deduction_per_cutoff,
+            reason=request.form.get('reason'),
+            date_needed=date_needed,
+            status='Pending'
+        )
+        db.session.add(new_loan)
+        db.session.commit()
+        limit_note = (
+            f' Amount exceeds the available loan limit of PHP {remaining_limit:,.2f}.'
+            if amount > remaining_limit else ''
+        )
+        notify_admins(
+            'New loan application',
+            (
+                f'{emp.full_name()} submitted a loan request for PHP {amount:,.2f}, '
+                f'needed on {date_needed}. Reason: {new_loan.reason}.{limit_note}'
+            )
+        )
         if amount > remaining_limit:
-            flash(f"❌ Loan exceeds your current limit ₱{remaining_limit:.2f}", "danger")
+            flash(
+                f"⚠️ Loan application submitted for Admin review. It exceeds the available limit of ₱{remaining_limit:,.2f}.",
+                "warning",
+            )
         else:
-            date_needed_str = request.form.get('date_needed')
-            try:
-                date_needed = datetime.strptime(date_needed_str, "%Y-%m-%d").date() if date_needed_str else None
-            except Exception:
-                flash("❌ Invalid date format for Date Needed.", "danger")
-                return redirect(url_for('loan'))
-
-            if date_needed is None:
-                flash("❌ Date Needed is required.", "danger")
-                return redirect(url_for('loan'))
-
-            new_loan = Loan(
-                employee_id=current_user.id,
-                amount=amount,
-                deduction_per_cutoff=deduction_per_cutoff,
-                reason=request.form.get('reason'),
-                date_needed=date_needed,
-                status='Pending'
-            )
-            db.session.add(new_loan)
-            db.session.commit()
-            notify_admins(
-                'New loan application',
-                (
-                    f'{emp.full_name()} submitted a loan request for PHP {amount:,.2f}, '
-                    f'needed on {date_needed}. Reason: {new_loan.reason}'
-                )
-            )
             flash("✅ Loan application submitted successfully!", "success")
         return redirect(url_for('loan'))
 
