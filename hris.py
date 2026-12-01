@@ -3919,13 +3919,20 @@ def employee_archive_csrf_token():
     return session.setdefault('employee_archive_csrf', secrets.token_urlsafe(32))
 
 
+def employee_archive_require_csrf():
+    expected = employee_archive_csrf_token()
+    submitted = (request.form.get('csrf_token') or '').strip()
+    if not submitted or not secrets.compare_digest(expected.encode(), submitted.encode()):
+        flash('Security check expired or was invalid. Refresh the Employee page and try again.', 'danger')
+        return False
+    return True
+
+
 def employee_archive_action(employee_id, archive):
     if 'admin' not in current_user.role.lower():
         return 'Access denied', 403
-    if not secrets.compare_digest(
-        employee_archive_csrf_token().encode(), request.form.get('csrf_token', '').encode()
-    ):
-        abort(400)
+    if not employee_archive_require_csrf():
+        return redirect(url_for('dashboard_admin'))
     if current_user.id == employee_id:
         flash('You cannot archive your own admin account.', 'danger')
         return redirect(url_for('dashboard_admin'))
@@ -3982,10 +3989,8 @@ def restore_employee(employee_id):
 def approve_employee(employee_id):
     if 'admin' not in current_user.role.lower():
         return 'Access denied', 403
-    if not secrets.compare_digest(
-        employee_archive_csrf_token().encode(), request.form.get('csrf_token', '').encode()
-    ):
-        abort(400)
+    if not employee_archive_require_csrf():
+        return redirect(url_for('dashboard_admin'))
     employee = db.get_or_404(Employee, employee_id)
     try:
         lock_attendance_employee(employee.id)

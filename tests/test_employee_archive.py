@@ -59,7 +59,7 @@ def test_archive_blocks_login_existing_sessions_and_preserves_history(accounts):
     signed_in(staff, accounts["staff"])
     url = f"/admin/delete_employee/{accounts['staff']}"
 
-    assert admin.post(url).status_code == 400
+    assert admin.post(url).status_code == 302
     assert staff.post(url, data={"csrf_token": "token"}).status_code == 403
     response = admin.post(url, data={"csrf_token": "token"})
     assert response.status_code == 302
