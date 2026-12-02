@@ -52,6 +52,44 @@
         </datalist>
         <button type="button" class="btn" id="loan-employee-search-clear">Show All</button>
     </section>
+    {% set pending_loan_applications = loans|selectattr('status', 'equalto', 'Pending')|list %}
+    <section class="no-print">
+        <h2>Pending Loan Applications ({{ pending_loan_applications|length }})</h2>
+        <p>Review and approve or decline staff loan applications here.</p>
+        {% if pending_loan_applications %}
+        <div class="record-scroll">
+            <table>
+                <thead>
+                    <tr><th>Application</th><th>Employee</th><th>Company</th><th>Amount</th><th>Deduction per Cutoff</th><th>Reason</th><th>Date Needed</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                    {% for application in pending_loan_applications %}
+                    <tr>
+                        <td>LOAN-{{ "%06d"|format(application.id) }}</td>
+                        <td>{{ application.employee.full_name() }}</td>
+                        <td>{{ application.employee.company or 'N/A' }}</td>
+                        <td>₱{{ application.amount|currency }}</td>
+                        <td>₱{{ application.deduction_per_cutoff|currency }}</td>
+                        <td>{{ application.reason }}</td>
+                        <td>{{ application.date_needed }}</td>
+                        <td>
+                            <form action="{{ url_for('approve_loan', id=application.id) }}" method="POST">
+                                <button type="submit" class="btn">Approve &amp; Add to Balance</button>
+                            </form>
+                            <form action="{{ url_for('reject_loan', id=application.id) }}" method="POST">
+                                <input type="text" name="reason" placeholder="Reason for decline" required>
+                                <button type="submit" class="btn btn-danger">Decline</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p>No pending loan applications. Staff applications will appear here after submission.</p>
+        {% endif %}
+    </section>
     <section class="no-print">
         <h2>Record Prior-System Loan Balance</h2>
         <p>Use this once per existing loan that predates HRIS. The amount is added to the employee's current outstanding balance and audit history.</p>

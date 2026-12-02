@@ -68,6 +68,10 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
     staff = client_for(staff_id)
     admin = client_for(admin_id)
 
+    admin_page = admin.get('/loan').get_data(as_text=True)
+    assert 'Pending Loan Applications (0)' in admin_page
+    assert 'No pending loan applications.' in admin_page
+
     with app.app_context():
         employee = db.session.get(Employee, staff_id)
         employee.loan_balance = 0
@@ -85,6 +89,12 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
     with app.app_context():
         loan = Loan.query.filter_by(employee_id=staff_id, status='Pending').one()
         loan_id = loan.id
+
+    admin_page = admin.get('/loan').get_data(as_text=True)
+    assert f'Pending Loan Applications (1)' in admin_page
+    assert f'LOAN-{loan_id:06d}' in admin_page
+    assert 'Auto Loan Staff' in admin_page
+    assert 'Approve &amp; Add to Balance' in admin_page
 
     assert admin.post(f'/approve_loan/{loan_id}').status_code == 302
 
