@@ -72,3 +72,27 @@ def test_hr_document_archive_migration_preserves_existing_records():
         assert connection.exec_driver_sql(
             'SELECT subject, archived_at FROM hr_documents WHERE id = 1'
         ).one() == ('Existing agreement', None)
+
+
+def test_hr_document_draft_edit_migration_preserves_existing_records():
+    path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'b6e7f8a9b0c1_add_hr_document_draft_edited.py'
+    )
+    spec = importlib.util.spec_from_file_location('hr_document_draft_edit_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            'CREATE TABLE hr_documents (id INTEGER PRIMARY KEY, body TEXT)'
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO hr_documents (id, body) VALUES (1, 'Existing draft')"
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            'SELECT body, draft_edited FROM hr_documents WHERE id = 1'
+        ).one() == ('Existing draft', 0)

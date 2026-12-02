@@ -7929,27 +7929,26 @@ def hr_document_pdf(document, body_override=None):
     text_object = pdf.beginText(50, y)
     text_object.setFont('Helvetica', 10)
     body = document.body if body_override is None else body_override
-    for paragraph in (body or '').splitlines():
-        for start in range(0, max(len(paragraph), 1), 92):
-            text_object.textLine(paragraph[start:start + 92])
-            y -= 13
+    paragraphs = (body or '').splitlines()
+    if document.employee_response:
+        paragraphs += ['', 'Employee Response / Explanation:']
+        paragraphs += document.employee_response.splitlines()
+    for paragraph in paragraphs:
+        for line in simpleSplit(paragraph, 'Helvetica', 10, 512) or ['']:
             if y < 130:
                 pdf.drawText(text_object)
                 pdf.showPage()
                 y = 760
                 text_object = pdf.beginText(50, y)
                 text_object.setFont('Helvetica', 10)
-    if document.employee_response:
-        text_object.textLine('')
-        text_object.textLine('Employee Response / Explanation:')
-        for paragraph in document.employee_response.splitlines():
-            for start in range(0, max(len(paragraph), 1), 92):
-                text_object.textLine(paragraph[start:start + 92])
+            text_object.textLine(line)
+            y -= 13
     pdf.drawText(text_object)
     pdf.setFont('Helvetica', 8)
     footer_note = hr_document_footer_note(document.document_type)
     if footer_note:
-        pdf.drawString(50, 112, footer_note)
+        for index, line in enumerate(simpleSplit(footer_note, 'Helvetica', 8, 512)):
+            pdf.drawString(50, 112 - index * 10, line)
     pdf.line(45, 92, 205, 92)
     pdf.line(225, 92, 385, 92)
     pdf.line(405, 92, 555, 92)
@@ -7975,8 +7974,8 @@ def hr_document_pdf(document, body_override=None):
         text = pdf.beginText(50, 620)
         text.setFont('Helvetica', 10)
         for paragraph in (document.employee_signature_statement or '').splitlines():
-            for start in range(0, max(len(paragraph), 1), 92):
-                text.textLine(paragraph[start:start + 92])
+            for line in simpleSplit(paragraph, 'Helvetica', 10, 512) or ['']:
+                text.textLine(line)
         pdf.drawText(text)
         if document.employee_signature_image:
             import base64
@@ -8060,6 +8059,26 @@ def store_hr_pdf(employee_id, file_bytes):
     return filename, path
 
 
+def remove_hr_pdf(employee_id, filename):
+    if not filename:
+        return
+    if filename != os.path.basename(filename) or filename in {'.', '..'}:
+        raise ValueError('Invalid stored HR document filename.')
+    path = os.path.join(app.config['HR_DOCUMENTS_FOLDER'], str(employee_id), filename)
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        logger.warning('HR document attachment was already missing: %s', path)
+
+
+def is_generated_loan_agreement(document):
+    return (
+        document.document_type == 'Loan Deduction Agreement'
+        and bool(document.related_reference)
+        and document.attachment_original_name == f'Loan_Agreement_{document.related_reference}.pdf'
+    )
+
+
 def acknowledge_hr_document_liability(document, signed_at):
     if document.document_type != 'Liability Agreement':
         return
@@ -8081,8 +8100,117 @@ def acknowledge_hr_document_liability(document, signed_at):
 @login_required
 def hr_documents():
     is_admin = 'admin' in str(current_user.role or '').lower()
+    csrf_token = session.setdefault('hr_document_csrf', secrets.token_urlsafe(32))
     if request.method == 'POST':
         action = request.form.get('action')
+        if action in {'edit_draft', 'delete_permanently'}:
+            if not is_admin:
+                return 'Access denied', 403
+            submitted = request.form.get('csrf_token', '')
+            if not secrets.compare_digest(csrf_token.encode(), submitted.encode()):
+                abort(400)
+            document = HRDocument.query.filter_by(
+                id=request.form.get('document_id', type=int),
+            ).with_for_update().first_or_404()
+            if action == 'delete_permanently':
+                if document.archived_at is None:
+                    return 'Only archived documents can be permanently deleted.', 409
+                if request.form.get('confirm_delete') != 'DELETE':
+                    return 'Type DELETE to confirm permanent deletion.', 400
+                document_id = document.id
+                employee_id = document.employee_id
+                filenames = {document.attachment_filename, document.wet_signed_filename} - {None}
+                if any(name != os.path.basename(name) or name in {'.', '..'} for name in filenames):
+                    logger.error('Invalid attachment filename on HR document %s.', document_id)
+                    flash('The document has an invalid attachment path and was not deleted. Contact an administrator.', 'danger')
+                    return redirect(url_for('hr_documents', _anchor='archived-documents'))
+                db.session.add(AuditLog(
+                    employee_id=current_user.id,
+                    employee_name=current_user.full_name(),
+                    company=current_user.company,
+                    action=f'Permanently deleted HR document #{document_id}',
+                    path=request.path,
+                    ip_address=request.remote_addr,
+                    status_code=302,
+                ))
+                try:
+                    db.session.delete(document)
+                    db.session.commit()
+                except SQLAlchemyError:
+                    db.session.rollback()
+                    logger.exception('Could not delete HR document %s.', document_id)
+                    flash('The document could not be deleted. Please try again.', 'danger')
+                    return redirect(url_for('hr_documents', _anchor='archived-documents'))
+                failed_files = False
+                for filename in filenames:
+                    try:
+                        remove_hr_pdf(employee_id, filename)
+                    except (OSError, ValueError):
+                        failed_files = True
+                        logger.exception('Could not delete attachment for HR document %s.', document_id)
+                if failed_files:
+                    flash('The document record was deleted, but an attachment could not be removed. Contact an administrator.', 'warning')
+                else:
+                    flash('HR document permanently deleted.', 'success')
+                return redirect(url_for('hr_documents', _anchor='archived-documents'))
+
+            if document.status != 'Draft' or document.archived_at is not None:
+                return 'Only active draft documents can be edited.', 409
+            subject = request.form.get('subject', '').strip()
+            body = request.form.get('body', '').strip()
+            if not subject or len(subject) > 180 or not body:
+                flash('Enter a subject (up to 180 characters) and document body.', 'danger')
+                return redirect(url_for('hr_documents'))
+            upload = request.files.get('attachment')
+            attachment_bytes = None
+            attachment_name = None
+            if upload and upload.filename:
+                try:
+                    attachment_name, attachment_bytes = read_hr_pdf_upload(upload)
+                except ValueError as error:
+                    flash(str(error), 'danger')
+                    return redirect(url_for('hr_documents'))
+                if attachment_name == f'Loan_Agreement_{document.related_reference}.pdf':
+                    attachment_name = f'Uploaded_{attachment_name}'
+            generated_loan = is_generated_loan_agreement(document)
+            if document.attachment_filename and not generated_loan and attachment_bytes is None and body != document.body:
+                flash('Replace the uploaded PDF when changing document text, so the attachment matches the edited text.', 'danger')
+                return redirect(url_for('hr_documents'))
+            if generated_loan and attachment_bytes is None:
+                attachment_bytes = loan_agreement_body_pdf_bytes(body)
+                attachment_name = document.attachment_original_name
+            old_filename = document.attachment_filename
+            stored_path = None
+            try:
+                if attachment_bytes is not None:
+                    document.attachment_filename, stored_path = store_hr_pdf(
+                        document.employee_id, attachment_bytes,
+                    )
+                    document.attachment_original_name = attachment_name
+                    document.attachment_sha256 = hashlib.sha256(attachment_bytes).hexdigest()
+                document.subject = subject
+                document.body = body
+                document.draft_edited = True
+                document.updated_at = datetime.utcnow()
+                db.session.commit()
+            except (OSError, SQLAlchemyError):
+                db.session.rollback()
+                if stored_path and os.path.exists(stored_path):
+                    try:
+                        os.remove(stored_path)
+                    except OSError:
+                        logger.exception('Could not remove incomplete HR document attachment.')
+                logger.exception('Could not save edited HR document draft.')
+                flash('The draft could not be saved. Please try again.', 'danger')
+                return redirect(url_for('hr_documents'))
+            if attachment_bytes is not None and old_filename:
+                try:
+                    remove_hr_pdf(document.employee_id, old_filename)
+                except (OSError, ValueError):
+                    logger.exception('Could not remove replaced HR document attachment.')
+                    flash('Draft saved, but the previous attachment could not be removed. Contact an administrator.', 'warning')
+            flash('Draft saved. Review the PDF before issuing it.', 'success')
+            return redirect(url_for('hr_documents'))
         if action in {'archive', 'restore'}:
             if not is_admin:
                 return 'Access denied', 403
@@ -8274,8 +8402,7 @@ def hr_documents():
                         attachment_bytes
                     ).hexdigest()
                     document.attachment_original_name = (
-                        document.attachment_original_name
-                        or f'Loan_Agreement_LOAN-{document.id:06d}.pdf'
+                        f'Loan_Agreement_{document.related_reference}.pdf'
                     )
                     attachment_name = document.attachment_original_name
                 elif document.attachment_filename:
@@ -8293,6 +8420,13 @@ def hr_documents():
                             flash('The loan agreement PDF could not be opened, so it was not issued.', 'danger')
                             return redirect(url_for('hr_documents'))
                     else:
+                        if not is_generated_loan_agreement(document):
+                            logger.error(
+                                'Uploaded loan agreement PDF is missing for HR document %s.',
+                                document.id,
+                            )
+                            flash('The uploaded agreement PDF is missing. Replace it before issuing the document.', 'danger')
+                            return redirect(url_for('hr_documents'))
                         logger.warning(
                             'Loan agreement PDF is missing for HR document %s; issuing the saved document body.',
                             document.id,
@@ -8324,7 +8458,7 @@ def hr_documents():
                 flash('The HR document could not be issued. Please try again.', 'danger')
                 return redirect(url_for('hr_documents'))
             if document.employee.email:
-                if document.document_type == 'Loan Deduction Agreement':
+                if is_generated_loan_agreement(document):
                     sent = send_notification_email(
                         [document.employee.email],
                         f'Loan agreement ready for signature: {document.subject}',
@@ -8460,6 +8594,13 @@ def hr_documents():
         liabilities=liabilities,
         document_types=HR_DOCUMENT_TYPES,
         is_admin=is_admin,
+        hr_document_csrf=csrf_token,
+        draft_bodies={
+            document.id: (refreshed[0] if refreshed else document.body)
+            for document in documents
+            if is_admin and document.status == 'Draft'
+            for refreshed in [refresh_stale_loan_agreement_draft(document)]
+        },
         signature_statements={
             document.id: hr_document_signature_statement(document.document_type)
             for document in documents
@@ -13534,6 +13675,12 @@ def loan_agreement_body(loan, deduction_per_cutoff, previous_outstanding=None):
 
 
 def loan_agreement_pdf_bytes(loan, deduction_per_cutoff, previous_outstanding=None):
+    return loan_agreement_body_pdf_bytes(
+        loan_agreement_body(loan, deduction_per_cutoff, previous_outstanding)
+    )
+
+
+def loan_agreement_body_pdf_bytes(body):
     from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib.pagesizes import letter
@@ -13550,9 +13697,7 @@ def loan_agreement_pdf_bytes(loan, deduction_per_cutoff, previous_outstanding=No
         'LoanAgreementBody', parent=styles['BodyText'], leading=17, spaceAfter=10,
     )
     story = []
-    for line_number, line in enumerate(
-        loan_agreement_body(loan, deduction_per_cutoff, previous_outstanding).splitlines()
-    ):
+    for line_number, line in enumerate(body.splitlines()):
         if line_number == 0:
             story.append(Paragraph(escape(line), title_style))
         elif line:
@@ -13568,6 +13713,7 @@ def refresh_stale_loan_agreement_draft(document):
         document.document_type != 'Loan Deduction Agreement'
         or document.status != 'Draft'
         or document.archived_at is not None
+        or document.draft_edited
         or 'total outstanding loan balance' in (document.body or '').lower()
     ):
         return None

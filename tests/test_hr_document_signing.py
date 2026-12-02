@@ -3,8 +3,10 @@ import struct
 import zlib
 from datetime import date
 from io import BytesIO
+from pathlib import Path
 
 from pypdf import PdfReader
+from reportlab.pdfbase.pdfmetrics import stringWidth
 
 import hris
 from hris import (
@@ -15,7 +17,7 @@ from hris import (
     hr_document_signature_statement,
     liability_cutoff_deduction,
 )
-from models import Employee, EmployeeLiability, HRDocument, Loan, PayslipVerification, db
+from models import AuditLog, Employee, EmployeeLiability, HRDocument, Loan, PayslipVerification, db
 
 
 def log_in(client, employee):
@@ -447,6 +449,225 @@ def test_hr_documents_can_be_archived_restored_and_regenerate_missing_loan_pdf(
             PayslipVerification.query.filter(
                 PayslipVerification.employee_id.in_((staff_id, admin_id))
             ).delete(synchronize_session=False)
+            for employee_id in (staff_id, admin_id):
+                db.session.delete(db.session.get(Employee, employee_id))
+            db.session.commit()
+
+
+def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    messages = []
+    monkeypatch.setattr(
+        hris, 'send_notification_email',
+        lambda recipients, subject, body, attachments=None, **kwargs: (
+            messages.append(attachments) or True
+        ),
+    )
+    with app.app_context():
+        admin = Employee(first_name='Edit', last_name='Admin', role='admin')
+        staff = Employee(
+            first_name='Edit', last_name='Staff', role='staff',
+            email='edit.staff@example.com', loan_balance=17500,
+        )
+        db.session.add_all([admin, staff])
+        db.session.flush()
+        loan = Loan(
+            employee_id=staff.id, amount=15000, date_needed=date.today(),
+            reason='Test', status='Approved', balance_applied=True,
+            deduction_per_cutoff=500,
+        )
+        db.session.add(loan)
+        db.session.flush()
+        reference = f'LOAN-{loan.id:06d}'
+        document = HRDocument(
+            employee_id=staff.id, created_by=admin.id,
+            document_type='Loan Deduction Agreement',
+            subject=f'Employee Loan Agreement - {reference}',
+            body='EMPLOYEE LOAN AGREEMENT\nLoan Amount: PHP 15,000.00',
+            status='Draft', related_reference=reference,
+            attachment_filename='missing.pdf',
+            attachment_original_name=f'Loan_Agreement_{reference}.pdf',
+        )
+        db.session.add(document)
+        db.session.commit()
+        admin_id, staff_id, document_id = admin.id, staff.id, document.id
+
+    client = app.test_client()
+    with app.app_context():
+        log_in(client, db.session.get(Employee, admin_id))
+    try:
+        page = client.get('/hr-documents')
+        assert b'Current total outstanding loan balance' in page.data
+        with client.session_transaction() as session:
+            csrf = session['hr_document_csrf']
+        body = (
+            'EMPLOYEE LOAN AGREEMENT\n'
+            'Only one regular company loan deduction applies per employee each cutoff, '
+            'including additional loans. The final deduction cannot exceed the remaining balance. '
+            'A cutoff may be skipped only with an approved skip request.'
+        )
+        assert client.post('/hr-documents', data={
+            'action': 'edit_draft', 'document_id': str(document_id),
+            'csrf_token': csrf, 'subject': 'Edited loan agreement', 'body': body,
+        }).status_code == 302
+        for endpoint in ('download', 'attachment'):
+            response = client.get(f'/hr-documents/{document_id}/{endpoint}')
+            assert response.status_code == 200
+            text = '\n'.join(
+                page.extract_text() or ''
+                for page in PdfReader(BytesIO(response.data)).pages
+            )
+            assert 'including additional loans.' in text.replace('\n', ' ')
+            assert 'Current total outstanding loan balance' not in text
+            assert all(
+                stringWidth(line, 'Helvetica', 10) <= 512
+                for line in text.splitlines()
+                if 'deduction applies' in line or 'additional loans' in line
+            )
+        assert client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': str(document_id),
+        }).status_code == 302
+        assert messages
+        emailed = '\n'.join(
+            page.extract_text() or ''
+            for page in PdfReader(BytesIO(messages[0][0][1])).pages
+        )
+        assert 'including additional loans.' in emailed.replace('\n', ' ')
+        with app.app_context():
+            saved = db.session.get(HRDocument, document_id)
+            assert saved.status == 'Issued'
+            assert saved.body == body
+            assert saved.draft_edited
+        assert client.post('/hr-documents', data={
+            'action': 'edit_draft', 'document_id': str(document_id),
+            'csrf_token': csrf, 'subject': 'Changed after issue', 'body': 'Changed',
+        }).status_code == 409
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter_by(id=document_id).delete()
+            Loan.query.filter_by(employee_id=staff_id).delete()
+            PayslipVerification.query.filter(
+                PayslipVerification.employee_id.in_((staff_id, admin_id))
+            ).delete(synchronize_session=False)
+            for employee_id in (staff_id, admin_id):
+                db.session.delete(db.session.get(Employee, employee_id))
+            db.session.commit()
+
+
+def test_draft_with_uploaded_pdf_requires_matching_replacement(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    with app.app_context():
+        admin = Employee(first_name='Upload', last_name='Admin', role='admin')
+        staff = Employee(first_name='Upload', last_name='Staff', role='staff')
+        db.session.add_all([admin, staff])
+        db.session.flush()
+        filename, old_path = hris.store_hr_pdf(staff.id, b'%PDF-original')
+        document = HRDocument(
+            employee_id=staff.id, document_type='Loan Deduction Agreement', subject='Uploaded agreement',
+            body='Original text', status='Draft', attachment_filename=filename,
+            attachment_original_name='memo.pdf',
+        )
+        db.session.add(document)
+        db.session.commit()
+        admin_id, staff_id, document_id = admin.id, staff.id, document.id
+    admin_client = app.test_client()
+    staff_client = app.test_client()
+    with app.app_context():
+        log_in(admin_client, db.session.get(Employee, admin_id))
+        log_in(staff_client, db.session.get(Employee, staff_id))
+    try:
+        admin_client.get('/hr-documents')
+        with admin_client.session_transaction() as session:
+            csrf = session['hr_document_csrf']
+        data = {
+            'action': 'edit_draft', 'document_id': str(document_id),
+            'csrf_token': csrf, 'subject': 'Updated memo', 'body': 'Updated text',
+        }
+        assert staff_client.post('/hr-documents', data=data).status_code == 403
+        response = admin_client.post('/hr-documents', data=data, follow_redirects=True)
+        assert b'Replace the uploaded PDF' in response.data
+        with app.app_context():
+            assert db.session.get(HRDocument, document_id).body == 'Original text'
+        Path(old_path).unlink()
+        response = admin_client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': str(document_id),
+        }, follow_redirects=True)
+        assert b'uploaded agreement PDF is missing' in response.data
+        with app.app_context():
+            assert db.session.get(HRDocument, document_id).status == 'Draft'
+        response = admin_client.post('/hr-documents', data={
+            **data, 'attachment': (BytesIO(b'%PDF-replacement'), 'updated.pdf'),
+        }, content_type='multipart/form-data')
+        assert response.status_code == 302
+        assert not Path(old_path).exists()
+        with app.app_context():
+            document = db.session.get(HRDocument, document_id)
+            assert document.body == 'Updated text'
+            assert document.attachment_original_name == 'updated.pdf'
+        assert admin_client.get(
+            f'/hr-documents/{document_id}/attachment'
+        ).data == b'%PDF-replacement'
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter_by(id=document_id).delete()
+            for employee_id in (staff_id, admin_id):
+                db.session.delete(db.session.get(Employee, employee_id))
+            db.session.commit()
+
+
+def test_archived_signed_document_permanent_deletion_requires_admin_and_confirmation(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    with app.app_context():
+        admin = Employee(first_name='Delete', last_name='Admin', role='admin')
+        staff = Employee(first_name='Delete', last_name='Staff', role='staff')
+        db.session.add_all([admin, staff])
+        db.session.flush()
+        original, original_path = hris.store_hr_pdf(staff.id, b'%PDF-original')
+        signed, signed_path = hris.store_hr_pdf(staff.id, b'%PDF-signed')
+        document = HRDocument(
+            employee_id=staff.id, document_type='Memo', subject='Archived signed',
+            body='Test', status='Signed', attachment_filename=original,
+            wet_signed_filename=signed,
+        )
+        db.session.add(document)
+        db.session.commit()
+        admin_id, staff_id, document_id = admin.id, staff.id, document.id
+    admin_client = app.test_client()
+    staff_client = app.test_client()
+    with app.app_context():
+        log_in(admin_client, db.session.get(Employee, admin_id))
+        log_in(staff_client, db.session.get(Employee, staff_id))
+    try:
+        admin_client.get('/hr-documents')
+        with admin_client.session_transaction() as session:
+            csrf = session['hr_document_csrf']
+        delete = {
+            'action': 'delete_permanently', 'document_id': str(document_id),
+            'csrf_token': csrf, 'confirm_delete': 'DELETE',
+        }
+        assert staff_client.post('/hr-documents', data=delete).status_code == 403
+        assert admin_client.post('/hr-documents', data=delete).status_code == 409
+        assert admin_client.post('/hr-documents', data={
+            'action': 'archive', 'document_id': str(document_id),
+        }, follow_redirects=True).get_data(as_text=True).find('Successfully archived') >= 0
+        assert admin_client.post('/hr-documents', data={
+            **delete, 'confirm_delete': '',
+        }).status_code == 400
+        assert admin_client.post('/hr-documents', data={
+            **delete, 'csrf_token': 'bad',
+        }).status_code == 400
+        assert admin_client.post('/hr-documents', data=delete).status_code == 302
+        assert not Path(original_path).exists()
+        assert not Path(signed_path).exists()
+        with app.app_context():
+            assert db.session.get(HRDocument, document_id) is None
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter_by(id=document_id).delete()
+            AuditLog.query.filter_by(employee_id=admin_id).delete()
             for employee_id in (staff_id, admin_id):
                 db.session.delete(db.session.get(Employee, employee_id))
             db.session.commit()

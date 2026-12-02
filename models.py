@@ -721,6 +721,7 @@ class HRDocument(db.Model):
     effective_date = db.Column(db.Date, nullable=True)
     related_reference = db.Column(db.String(120), nullable=True)
     status = db.Column(db.String(30), nullable=False, default="Draft")
+    draft_edited = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     employee_response = db.Column(db.Text, nullable=True)
     acknowledged_at = db.Column(db.DateTime, nullable=True)
     archived_at = db.Column(db.DateTime, nullable=True)

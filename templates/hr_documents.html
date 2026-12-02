@@ -18,8 +18,10 @@
     th { background:#2879ad; color:#fff; }
     .btn { display:inline-block; padding:9px 13px; margin:3px; background:#2879ad; color:#fff; border:0; border-radius:6px; text-decoration:none; cursor:pointer; }
     .btn-archive { background:#68757c; }
+    .btn-danger { background:#a62929; }
     .table-wrap { overflow-x:auto; }
     summary { cursor:pointer; font-weight:700; }
+    .draft-editor { min-width:280px; max-width:500px; }
     .signature-box { min-width:260px; padding:12px; border:1px solid #d8e0dc; border-radius:6px; }
     .signature-pad { display:block; width:min(100%, 400px); height:140px; border:1px solid #263238; touch-action:none; background:#fff; }
     .signature-choice { display:flex; gap:8px; align-items:center; margin:8px 0; }
@@ -29,11 +31,20 @@
 </head>
 <body>
 <main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+  <p class="panel" role="status">{{ message }}</p>
+  {% if message == 'HR document archived.' %}
+  <script>window.alert({{ ('Successfully archived. Find it under Archived HR Documents below.')|tojson }});</script>
+  {% endif %}
+  {% endfor %}
+  {% endwith %}
   <section class="panel">
     <h1>{{ 'HR Document Generator' if is_admin else 'My HR Documents' }}</h1>
     <p class="notice"><strong>Document records:</strong> HR letters, memos, NTE/NOD, deduction agreements, and other notices can be uploaded as PDF, issued privately to the selected employee, and signed in HRIS or printed for a wet signature. The electronic signature records the signer, time, method, and statement; it does not guarantee legal sufficiency. Have HR/legal review the document and deduction terms.</p>
     {% if is_admin %}
     <p>Approved loan applications automatically create a draft agreement here. Review the PDF, then issue it to add it to the employee's HRIS documents and email the PDF for signature.</p>
+    <p><a href="#archived-documents">View Archived HR Documents ({{ archived_documents|length }})</a></p>
     {% endif %}
   </section>
 
@@ -104,6 +115,19 @@
         <td>{{ document.employee_response or 'No response yet' }}</td>
         <td>
           {% if is_admin and document.status == 'Draft' %}
+          <details class="draft-editor">
+            <summary>Edit Draft</summary>
+            <form method="POST" enctype="multipart/form-data">
+              <input type="hidden" name="action" value="edit_draft">
+              <input type="hidden" name="document_id" value="{{ document.id }}">
+              <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
+              <label>Subject <input name="subject" maxlength="180" value="{{ document.subject }}" required></label>
+              <label>Document text <textarea name="body" required>{{ draft_bodies[document.id] }}</textarea></label>
+              <label>Replace uploaded PDF (optional) <input type="file" name="attachment" accept="application/pdf,.pdf"></label>
+              <p>Generated loan PDFs are updated with the edited text. For other attached PDFs, upload a matching replacement when changing the text.</p>
+              <button class="btn" type="submit">Save Draft</button>
+            </form>
+          </details>
           <form method="POST">
             <input type="hidden" name="action" value="issue">
             <input type="hidden" name="document_id" value="{{ document.id }}">
@@ -167,7 +191,7 @@
   </section>
 
   {% if is_admin %}
-  <details class="panel">
+  <details class="panel" id="archived-documents">
     <summary>Archived HR Documents ({{ archived_documents|length }})</summary>
     <p>Archived documents are hidden from employees. Their records and files are retained and can be restored.</p>
     <div class="table-wrap"><table>
@@ -190,6 +214,13 @@
             <input type="hidden" name="document_id" value="{{ document.id }}">
             <button class="btn" type="submit">Restore</button>
           </form>
+          <form method="POST" class="delete-document-form">
+            <input type="hidden" name="action" value="delete_permanently">
+            <input type="hidden" name="document_id" value="{{ document.id }}">
+            <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
+            <input type="hidden" name="confirm_delete">
+            <button class="btn btn-danger" type="submit">Delete Permanently</button>
+          </form>
         </td>
       </tr>
       {% else %}
@@ -202,6 +233,25 @@
   <p><a class="dashboard-back-link" href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
 </main>
 <script>
+  if (location.hash === '#archived-documents') {
+    const archive = document.getElementById('archived-documents');
+    if (archive) archive.open = true;
+  }
+  document.querySelectorAll('a[href="#archived-documents"]').forEach(link => {
+    link.addEventListener('click', () => {
+      document.getElementById('archived-documents').open = true;
+    });
+  });
+  document.querySelectorAll('.delete-document-form').forEach(form => {
+    form.addEventListener('submit', event => {
+      const answer = window.prompt('This permanently deletes the document and its attachments, including any signed record. This cannot be undone. Type DELETE to confirm.');
+      if (answer !== 'DELETE') {
+        event.preventDefault();
+        return;
+      }
+      form.querySelector('[name="confirm_delete"]').value = answer;
+    });
+  });
   const documentTypeSelect = document.querySelector('[name="document_type"]');
   const liabilityField = document.getElementById('liability-link-field');
   const liabilitySelect = document.getElementById('hr-document-liability');
