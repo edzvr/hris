@@ -8,6 +8,7 @@ from hris import app, apply_approved_loan_balance
 from models import (
     AuditLog,
     Employee,
+    HRDocument,
     Loan,
     LoanDeductionSkipRequest,
     Payroll,
@@ -28,7 +29,8 @@ def test_approved_loan_updates_outstanding_once():
 
 
 @pytest.fixture
-def loan_account():
+def loan_account(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path / 'hr_documents'))
     with app.app_context():
         admin = Employee(first_name='Loan', last_name='Manager', role='admin')
         staff = Employee(
@@ -49,6 +51,7 @@ def loan_account():
     finally:
         with app.app_context():
             db.session.rollback()
+            HRDocument.query.filter_by(employee_id=ids[1]).delete()
             Loan.query.filter_by(id=ids[2]).delete()
             AuditLog.query.filter(AuditLog.employee_id.in_(ids[:2])).delete(synchronize_session=False)
             Employee.query.filter(Employee.id.in_(ids[:2])).delete(synchronize_session=False)
@@ -162,9 +165,10 @@ def test_pending_approval_credits_employee_once_and_cannot_be_rejected(loan_acco
         assert client.get(f'/approve_loan/{loan_id}').status_code == 405
         response = client.post(f'/approve_loan/{loan_id}')
         assert response.location.endswith('/loan')
+        assert email.call_count == 0
         client.post(f'/approve_loan/{loan_id}')
         client.post(f'/reject_loan/{loan_id}', data={'reason': 'Late decline'})
-        assert email.call_count == 1
+        assert email.call_count == 0
     with app.app_context():
         assert db.session.get(Employee, staff_id).loan_balance == 1200
         saved = db.session.get(Loan, loan_id)

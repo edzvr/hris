@@ -30,6 +30,9 @@
   <section class="panel">
     <h1>{{ 'HR Document Generator' if is_admin else 'My HR Documents' }}</h1>
     <p class="notice"><strong>Document records:</strong> HR letters, memos, NTE/NOD, deduction agreements, and other notices can be uploaded as PDF, issued privately to the selected employee, and signed in HRIS or printed for a wet signature. The electronic signature records the signer, time, method, and statement; it does not guarantee legal sufficiency. Have HR/legal review the document and deduction terms.</p>
+    {% if is_admin %}
+    <p>Approved loan applications automatically create a draft agreement here. Review the PDF, then issue it to add it to the employee's HRIS documents and email the PDF for signature.</p>
+    {% endif %}
   </section>
 
   {% if is_admin %}
@@ -93,7 +96,7 @@
         <td>{{ document.created_at.strftime('%Y-%m-%d') if document.created_at else 'N/A' }}</td>
         <td>{{ document.employee.full_name() }}</td>
         <td>{{ document.document_type }}</td>
-        <td><strong>{{ document.subject }}</strong><br>{{ document.related_reference or '' }}<br><small>{{ document.document_id or 'PDF not generated yet' }}</small></td>
+        <td><strong>{{ document.subject }}</strong><br>{{ document.related_reference or '' }}<br><small>{{ document.document_id or (document.attachment_original_name if document.attachment_filename else 'PDF not generated yet') }}</small></td>
         <td>{{ document.status }}{% if document.signature_required %}<br><small>Signature required</small>{% endif %}{% if document.employee_signed_at %}<br><small>{{ 'Wet-signed copy recorded' if document.employee_signature_method == 'wet' else 'Signed' }} by {{ document.employee_signature_name }} on {{ document.employee_signed_at.strftime('%Y-%m-%d %H:%M UTC') }} ({{ document.employee_signature_method }})</small>{% elif document.acknowledged_at %}<br><small>Acknowledged: {{ document.acknowledged_at.strftime('%Y-%m-%d') }}</small>{% endif %}</td>
         <td>{% if document.response_due_date %}Due: {{ document.response_due_date }}<br>{% endif %}{% if document.effective_date %}Effective: {{ document.effective_date }}{% endif %}</td>
         <td>{{ document.employee_response or 'No response yet' }}</td>

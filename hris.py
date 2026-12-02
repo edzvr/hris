@@ -8046,8 +8046,16 @@ def store_hr_pdf(employee_id, file_bytes):
     os.makedirs(folder, exist_ok=True)
     filename = f'{secrets.token_hex(16)}.pdf'
     path = os.path.join(folder, filename)
-    with open(path, 'xb') as uploaded_file:
-        uploaded_file.write(file_bytes)
+    try:
+        with open(path, 'xb') as uploaded_file:
+            uploaded_file.write(file_bytes)
+    except OSError:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                logger.exception('Could not remove an incomplete HR PDF.')
+        raise
     return filename, path
 
 
@@ -8217,19 +8225,55 @@ def hr_documents():
                 )
             ):
                 return 'A liability agreement needs an uploaded PDF, a required employee signature, and the matching liability record.', 409
+            email_attachments = None
+            if document.document_type == 'Loan Deduction Agreement':
+                if document.attachment_filename:
+                    attachment_path = os.path.join(
+                        app.config['HR_DOCUMENTS_FOLDER'],
+                        str(document.employee_id),
+                        document.attachment_filename,
+                    )
+                    try:
+                        with open(attachment_path, 'rb') as attachment_file:
+                            attachment_bytes = attachment_file.read()
+                    except OSError:
+                        logger.exception('Could not read loan agreement PDF for HR document %s.', document.id)
+                        flash('The loan agreement PDF could not be opened, so it was not issued.', 'danger')
+                        return redirect(url_for('hr_documents'))
+                    attachment_name = document.attachment_original_name or f'Loan_Agreement_HRD-{document.id:06d}.pdf'
+                else:
+                    attachment_bytes = hr_document_pdf(document).getvalue()
+                    attachment_name = f'Loan_Agreement_HRD-{document.id:06d}.pdf'
+                email_attachments = [(attachment_name, attachment_bytes, 'application/pdf')]
             document.status = 'Issued'
             document.issued_at = datetime.utcnow()
             document.updated_at = datetime.utcnow()
             db.session.commit()
             if document.employee.email:
-                sent = send_notification_email(
-                    [document.employee.email],
-                    f'HR document received: {document.subject}',
-                    f'{document.employee.full_name()}, an HR document is ready for you in HRIS. '
-                    f'Please sign in to review it: {url_for("hr_documents", _external=True)}',
-                )
-                if not sent:
+                if document.document_type == 'Loan Deduction Agreement':
+                    sent = send_notification_email(
+                        [document.employee.email],
+                        f'Loan agreement ready for signature: {document.subject}',
+                        f'{document.employee.full_name()}, your approved loan agreement is attached. '
+                        f'Please also sign in to HRIS to review and e-sign it: '
+                        f'{url_for("hr_documents", _external=True)}',
+                        attachments=email_attachments,
+                    )
+                    if not sent:
+                        logger.warning('Loan agreement %s was issued in HRIS, but its email was not sent.', document.id)
+                        flash('Agreement issued in HRIS, but the email with PDF could not be sent. Check email settings.', 'warning')
+                else:
+                    sent = send_notification_email(
+                        [document.employee.email],
+                        f'HR document received: {document.subject}',
+                        f'{document.employee.full_name()}, an HR document is ready for you in HRIS. '
+                        f'Please sign in to review it: {url_for("hr_documents", _external=True)}',
+                    )
+                if not sent and document.document_type != 'Loan Deduction Agreement':
                     logger.warning('HR document %s was issued, but email notification was not sent.', document.id)
+            elif document.document_type == 'Loan Deduction Agreement':
+                logger.warning('Loan agreement %s was issued in HRIS, but the employee has no email address.', document.id)
+                flash('Agreement issued in HRIS, but no employee email is on file to send the PDF.', 'warning')
             flash('HR document issued to the employee.', 'success')
             return redirect(url_for('hr_documents'))
         if not is_admin:
@@ -12917,6 +12961,7 @@ def review_loan_request(loan_id, decision):
     loan_record.status = decision
     loan_record.decision_date = datetime.utcnow()
     loan_record.approver = current_user.full_name()
+    agreement_path = None
     if decision == 'Approved':
         available_limit = float(loan_limit_breakdown(employee)['remaining_limit'])
         if float(loan_record.amount or 0) > available_limit:
@@ -12925,18 +12970,32 @@ def review_loan_request(loan_id, decision):
                 f'available limit was PHP {available_limit:,.2f}.'
             )
         apply_approved_loan_balance(loan_record)
+        try:
+            agreement_path = create_loan_agreement_draft(loan_record, current_user)
+            db.session.commit()
+        except (OSError, SQLAlchemyError):
+            db.session.rollback()
+            if agreement_path and os.path.exists(agreement_path):
+                try:
+                    os.remove(agreement_path)
+                except OSError:
+                    logger.exception('Could not remove an incomplete loan agreement PDF.')
+            logger.exception('Could not create an agreement draft for loan %s.', loan_record.id)
+            flash('The loan was not approved because its agreement draft could not be created. Please try again.', 'danger')
+            return redirect(url_for('loan'))
     else:
         loan_record.remarks = reason
-    db.session.commit()
-    send_loan_email(
-        Employee.query.get_or_404(loan_record.employee_id),
-        loan_record, decision.lower(),
-    )
+        db.session.commit()
+        send_loan_email(
+            Employee.query.get_or_404(loan_record.employee_id),
+            loan_record, decision.lower(),
+        )
     if decision == 'Approved':
         flash(
             f'Loan approved: PHP {loan_record.amount:,.2f} added to the employee remaining balance.',
             'success',
         )
+        flash('Agreement draft generated. Review and issue it from HR Documents before sending it to the employee.', 'info')
     else:
         flash('Loan request declined. No amount was added to the employee balance.', 'success')
     return redirect(url_for('loan'))
@@ -13335,6 +13394,69 @@ def loan_agreement_body(loan, deduction_per_cutoff):
     ])
 
 
+def loan_agreement_pdf_bytes(loan, deduction_per_cutoff):
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    buffer = BytesIO()
+    pdf = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=60, leftMargin=60)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        'LoanAgreementTitle', parent=styles['Title'], alignment=1, spaceAfter=20,
+    )
+    body_style = ParagraphStyle(
+        'LoanAgreementBody', parent=styles['BodyText'], leading=17, spaceAfter=10,
+    )
+    story = []
+    for line_number, line in enumerate(loan_agreement_body(loan, deduction_per_cutoff).splitlines()):
+        if line_number == 0:
+            story.append(Paragraph(escape(line), title_style))
+        elif line:
+            story.append(Paragraph(escape(line), body_style))
+        else:
+            story.append(Spacer(1, 10))
+    pdf.build(story)
+    return buffer.getvalue()
+
+
+def create_loan_agreement_draft(loan, administrator):
+    loan_reference = f'LOAN-{loan.id:06d}'
+    existing_document = HRDocument.query.filter_by(
+        document_type='Loan Deduction Agreement',
+        related_reference=loan_reference,
+    ).first()
+    if existing_document:
+        return None
+
+    agreement_bytes = loan_agreement_pdf_bytes(
+        loan, float(loan.deduction_per_cutoff),
+    )
+    filename = f'Loan_Agreement_{loan_reference}.pdf'
+    document = HRDocument(
+        employee_id=loan.employee_id,
+        document_type='Loan Deduction Agreement',
+        subject=f'Employee Loan Agreement - {loan_reference}',
+        body=loan_agreement_body(loan, float(loan.deduction_per_cutoff)),
+        effective_date=loan.decision_date.date() if loan.decision_date else None,
+        related_reference=loan_reference,
+        status='Draft',
+        created_by=administrator.id,
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+        signature_required=True,
+        attachment_original_name=filename,
+        attachment_sha256=hashlib.sha256(agreement_bytes).hexdigest(),
+    )
+    db.session.add(document)
+    db.session.flush()
+    stored_filename, stored_path = store_hr_pdf(loan.employee_id, agreement_bytes)
+    document.attachment_filename = stored_filename
+    return stored_path
+
+
 @app.route('/loan/<int:loan_id>/agreement', methods=['GET', 'POST'])
 @login_required
 def create_loan_agreement(loan_id):
@@ -13362,35 +13484,9 @@ def create_loan_agreement(loan_id):
             flash('Use the deduction selected in the loan application; the agreement must match it.', 'danger')
             return redirect(url_for('create_loan_agreement', loan_id=loan.id))
 
-        from io import BytesIO
-        from xml.sax.saxutils import escape
-        from reportlab.lib.pagesizes import letter
-        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-
-        body = loan_agreement_body(loan, deduction_per_cutoff)
-        buffer = BytesIO()
-        pdf = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=60, leftMargin=60)
-        styles = getSampleStyleSheet()
-        title_style = ParagraphStyle(
-            'LoanAgreementTitle', parent=styles['Title'], alignment=1, spaceAfter=20,
-        )
-        body_style = ParagraphStyle(
-            'LoanAgreementBody', parent=styles['BodyText'], leading=17, spaceAfter=10,
-        )
-        story = []
-        for line_number, line in enumerate(body.splitlines()):
-            if line_number == 0:
-                story.append(Paragraph(escape(line), title_style))
-            elif line:
-                story.append(Paragraph(escape(line), body_style))
-            else:
-                story.append(Spacer(1, 10))
-        pdf.build(story)
-        buffer.seek(0)
         employee_name = secure_filename(loan.employee.full_name()) or 'Employee'
         return send_file(
-            buffer,
+            io.BytesIO(loan_agreement_pdf_bytes(loan, deduction_per_cutoff)),
             as_attachment=True,
             download_name=f"Loan_Agreement_LOAN-{loan.id:06d}_{employee_name}.pdf",
             mimetype='application/pdf',

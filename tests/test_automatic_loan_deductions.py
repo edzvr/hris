@@ -13,7 +13,7 @@ from flask import template_rendered
 
 import hris
 from hris import app, automatic_loan_deduction, build_payslip_breakdown
-from models import AuditLog, Employee, Loan, LoanDeductionSkipRequest, Payroll, PayslipVerification, db
+from models import AuditLog, Employee, HRDocument, Loan, LoanDeductionSkipRequest, Payroll, PayslipVerification, db
 
 
 START = date(2026, 10, 10)
@@ -28,16 +28,18 @@ def client_for(employee_id):
 
 
 @pytest.fixture
-def people(monkeypatch):
+def people(monkeypatch, tmp_path):
     monkeypatch.setattr(hris, 'notify_admins', lambda *args, **kwargs: None)
     monkeypatch.setattr(hris, 'send_loan_email', lambda *args, **kwargs: None)
     monkeypatch.setattr(hris, 'send_notification_email', lambda *args, **kwargs: None)
     monkeypatch.setattr(hris, 'current_payroll_cutoff', lambda today=None: (START, START + timedelta(days=6)))
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path / 'hr_documents'))
     with app.app_context():
         admin = Employee(first_name='Auto Loan', last_name='Admin', role='admin')
         staff = Employee(
             first_name='Auto Loan', last_name='Staff', role='staff',
-            company='Trece-Uno', daily_rate=600, allowance=2000, loan_balance=0,
+            company='Trece-Uno', email='auto.loan.staff@example.com',
+            daily_rate=600, allowance=2000, loan_balance=0,
         )
         db.session.add_all([admin, staff])
         db.session.commit()
@@ -45,7 +47,7 @@ def people(monkeypatch):
     yield ids
     with app.app_context():
         db.session.rollback()
-        for model in (PayslipVerification, LoanDeductionSkipRequest, Payroll, Loan, AuditLog):
+        for model in (HRDocument, PayslipVerification, LoanDeductionSkipRequest, Payroll, Loan, AuditLog):
             model.query.filter(model.employee_id.in_(ids)).delete(synchronize_session=False)
         Employee.query.filter(Employee.id.in_(ids)).delete(synchronize_session=False)
         db.session.commit()
@@ -63,7 +65,7 @@ def test_application_rejects_deductions_below_minimum_or_nonfinite(people, amoun
         assert Loan.query.filter_by(employee_id=people[1]).count() == 0
 
 
-def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(people):
+def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(people, monkeypatch):
     admin_id, staff_id = people
     staff = client_for(staff_id)
     admin = client_for(admin_id)
@@ -96,15 +98,69 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
     assert 'Auto Loan Staff' in admin_page
     assert 'Approve &amp; Add to Balance' in admin_page
 
+    loan_notifications = []
+    monkeypatch.setattr(hris, 'send_loan_email', lambda *args, **kwargs: loan_notifications.append(args))
     assert admin.post(f'/approve_loan/{loan_id}').status_code == 302
 
     with app.app_context():
         approved = db.session.get(Loan, loan_id)
         employee = db.session.get(Employee, staff_id)
+        agreement = HRDocument.query.filter_by(
+            employee_id=staff_id,
+            document_type='Loan Deduction Agreement',
+            related_reference=f'LOAN-{loan_id:06d}',
+        ).one()
+        agreement_id = agreement.id
         assert approved.status == 'Approved'
         assert approved.remarks.startswith('Admin override approved:')
         assert employee.loan_balance == 50000
         assert employee.loan_deduction_per_cutoff == 500
+        assert agreement.status == 'Draft'
+        assert agreement.signature_required is True
+        assert 'PHP 50,000.00' in agreement.body
+        assert agreement.attachment_sha256
+        assert not loan_notifications
+
+    agreement_pdf = admin.get(f'/hr-documents/{agreement_id}/attachment')
+    assert agreement_pdf.status_code == 200
+    assert agreement_pdf.data.startswith(b'%PDF-')
+    assert b'Approved loan applications automatically create a draft agreement here' in admin.get('/hr-documents').data
+
+    email_messages = []
+    monkeypatch.setattr(
+        hris,
+        'send_notification_email',
+        lambda recipients, subject, body, attachments=None, **kwargs: (
+            email_messages.append((recipients, subject, body, attachments)) or True
+        ),
+    )
+    assert admin.post(
+        '/hr-documents',
+        data={'action': 'issue', 'document_id': str(agreement_id)},
+    ).status_code == 302
+    assert len(email_messages) == 1
+    assert email_messages[0][0] == ['auto.loan.staff@example.com']
+    assert email_messages[0][3][0][2] == 'application/pdf'
+    assert email_messages[0][3][0][1].startswith(b'%PDF-')
+
+    staff_hr_documents = staff.get('/hr-documents')
+    assert staff_hr_documents.status_code == 200
+    assert b'Loan Deduction Agreement' in staff_hr_documents.data
+    assert b'Sign &amp; Record' in staff_hr_documents.data
+    assert staff.post(
+        '/hr-documents',
+        data={
+            'action': 'sign',
+            'document_id': str(agreement_id),
+            'signature_method': 'typed',
+            'signature_name': 'Auto Loan Staff',
+            'signature_confirmation': '1',
+        },
+    ).status_code == 302
+    with app.app_context():
+        signed_agreement = db.session.get(HRDocument, agreement_id)
+        assert signed_agreement.status == 'Signed'
+        assert signed_agreement.employee_signed_at is not None
 
     staff_page = staff.get('/loan')
     assert b'Admin Exception Approved' in staff_page.data
