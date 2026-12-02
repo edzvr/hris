@@ -17,7 +17,9 @@
     th, td { border:1px solid #d8e0dc; padding:9px; text-align:left; vertical-align:top; }
     th { background:#2879ad; color:#fff; }
     .btn { display:inline-block; padding:9px 13px; margin:3px; background:#2879ad; color:#fff; border:0; border-radius:6px; text-decoration:none; cursor:pointer; }
+    .btn-archive { background:#68757c; }
     .table-wrap { overflow-x:auto; }
+    summary { cursor:pointer; font-weight:700; }
     .signature-box { min-width:260px; padding:12px; border:1px solid #d8e0dc; border-radius:6px; }
     .signature-pad { display:block; width:min(100%, 400px); height:140px; border:1px solid #263238; touch-action:none; background:#fff; }
     .signature-choice { display:flex; gap:8px; align-items:center; margin:8px 0; }
@@ -149,6 +151,13 @@
           {% if not is_admin and document.document_type == 'NTE' and document.status != 'Draft' %}
           <form method="POST"><input type="hidden" name="action" value="respond"><input type="hidden" name="document_id" value="{{ document.id }}"><textarea name="employee_response" placeholder="Submit explanation or response"></textarea><button class="btn" type="submit">Submit Response</button></form>
           {% endif %}
+          {% if is_admin %}
+          <form method="POST" onsubmit="return confirm('Archive this HR document? It will be hidden from the employee but retained for HR.');">
+            <input type="hidden" name="action" value="archive">
+            <input type="hidden" name="document_id" value="{{ document.id }}">
+            <button class="btn btn-archive" type="submit">Archive</button>
+          </form>
+          {% endif %}
         </td>
       </tr>
       {% else %}
@@ -156,6 +165,39 @@
       {% endfor %}
     </table></div>
   </section>
+
+  {% if is_admin %}
+  <details class="panel">
+    <summary>Archived HR Documents ({{ archived_documents|length }})</summary>
+    <p>Archived documents are hidden from employees. Their records and files are retained and can be restored.</p>
+    <div class="table-wrap"><table>
+      <tr><th>Date</th><th>Employee</th><th>Type</th><th>Subject</th><th>Status</th><th>Archived</th><th>Actions</th></tr>
+      {% for document in archived_documents %}
+      <tr>
+        <td>{{ document.created_at.strftime('%Y-%m-%d') if document.created_at else 'N/A' }}</td>
+        <td>{{ document.employee.full_name() }}</td>
+        <td>{{ document.document_type }}</td>
+        <td><strong>{{ document.subject }}</strong><br>{{ document.related_reference or '' }}</td>
+        <td>{{ document.status }}</td>
+        <td>{{ document.archived_at.strftime('%Y-%m-%d') if document.archived_at else '' }}</td>
+        <td>
+          {% if document.attachment_filename %}
+          <a class="btn" href="{{ url_for('view_hr_document_attachment', document_id=document.id) }}" target="_blank" rel="noopener">Open PDF</a>
+          {% endif %}
+          <a class="btn" href="{{ url_for('download_hr_document', document_id=document.id) }}">Download PDF</a>
+          <form method="POST" onsubmit="return confirm('Restore this HR document to the active records?');">
+            <input type="hidden" name="action" value="restore">
+            <input type="hidden" name="document_id" value="{{ document.id }}">
+            <button class="btn" type="submit">Restore</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">No archived HR documents.</td></tr>
+      {% endfor %}
+    </table></div>
+  </details>
+  {% endif %}
 
   <p><a class="dashboard-back-link" href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
 </main>

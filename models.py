@@ -723,6 +723,7 @@ class HRDocument(db.Model):
     status = db.Column(db.String(30), nullable=False, default="Draft")
     employee_response = db.Column(db.Text, nullable=True)
     acknowledged_at = db.Column(db.DateTime, nullable=True)
+    archived_at = db.Column(db.DateTime, nullable=True)
     created_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

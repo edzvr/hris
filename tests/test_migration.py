@@ -46,3 +46,29 @@ def test_summary_pdf_visibility_migration_preserves_existing_employees():
         assert connection.exec_driver_sql(
             'SELECT first_name, hide_from_payroll_summary_pdf FROM employees WHERE id = 1'
         ).one() == ('Existing', 1)
+
+
+def test_hr_document_archive_migration_preserves_existing_records():
+    path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'a5d6e7f8g9h0_add_hr_document_archive.py'
+    )
+    spec = importlib.util.spec_from_file_location('hr_document_archive_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            'CREATE TABLE hr_documents (id INTEGER PRIMARY KEY, subject VARCHAR(180))'
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO hr_documents (id, subject) VALUES (1, 'Existing agreement')"
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        columns = {column['name'] for column in inspect(connection).get_columns('hr_documents')}
+        assert 'archived_at' in columns
+        assert connection.exec_driver_sql(
+            'SELECT subject, archived_at FROM hr_documents WHERE id = 1'
+        ).one() == ('Existing agreement', None)

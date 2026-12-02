@@ -3,6 +3,8 @@ import struct
 import zlib
 from io import BytesIO
 
+from pypdf import PdfReader
+
 from hris import (
     HR_DOCUMENT_TYPES,
     app,
@@ -301,4 +303,88 @@ def test_hr_documents_do_not_show_drafts_to_staff_and_reject_bad_uploads():
             db.session.delete(db.session.get(HRDocument, document_id))
             db.session.delete(db.session.get(Employee, staff_id))
             db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_hr_documents_can_be_archived_restored_and_regenerate_missing_loan_pdf(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setitem(
+        app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path / 'hr_documents')
+    )
+    with app.app_context():
+        admin = Employee(first_name='Archive', last_name='Admin', role='admin')
+        staff = Employee(first_name='Archive', last_name='Staff', role='staff')
+        db.session.add_all([admin, staff])
+        db.session.flush()
+        document = HRDocument(
+            employee_id=staff.id,
+            created_by=admin.id,
+            document_type='Loan Deduction Agreement',
+            subject='Outstanding loan agreement',
+            body=(
+                'Prior outstanding loan balance: PHP 3,500.00\n'
+                'New loan amount: PHP 50,000.00\n'
+                'Total outstanding loan balance: PHP 53,500.00'
+            ),
+            status='Issued',
+            attachment_filename='missing-agreement.pdf',
+            attachment_original_name='Loan_Agreement.pdf',
+        )
+        db.session.add(document)
+        db.session.commit()
+        admin_id, staff_id, document_id = admin.id, staff.id, document.id
+
+    admin_client = app.test_client()
+    staff_client = app.test_client()
+    with app.app_context():
+        log_in(admin_client, db.session.get(Employee, admin_id))
+        log_in(staff_client, db.session.get(Employee, staff_id))
+    try:
+        pdf_response = admin_client.get(
+            f'/hr-documents/{document_id}/attachment'
+        )
+        assert pdf_response.status_code == 200
+        assert pdf_response.data.startswith(b'%PDF-')
+        pdf_text = '\n'.join(
+            page.extract_text() or ''
+            for page in PdfReader(BytesIO(pdf_response.data)).pages
+        )
+        assert 'PHP 53,500.00' in pdf_text
+
+        assert admin_client.post('/hr-documents', data={
+            'action': 'archive', 'document_id': str(document_id),
+        }).status_code == 302
+        assert b'Outstanding loan agreement' not in staff_client.get(
+            '/hr-documents'
+        ).data
+        assert staff_client.get(
+            f'/hr-documents/{document_id}/download'
+        ).status_code == 404
+        assert staff_client.get(
+            f'/hr-documents/{document_id}/attachment'
+        ).status_code == 404
+        assert b'Outstanding loan agreement' in admin_client.get(
+            '/hr-documents'
+        ).data
+        with app.app_context():
+            assert db.session.get(HRDocument, document_id).archived_at is not None
+
+        assert admin_client.post('/hr-documents', data={
+            'action': 'restore', 'document_id': str(document_id),
+        }).status_code == 302
+        assert b'Outstanding loan agreement' in staff_client.get(
+            '/hr-documents'
+        ).data
+        with app.app_context():
+            assert db.session.get(HRDocument, document_id).archived_at is None
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter_by(id=document_id).delete()
+            PayslipVerification.query.filter(
+                PayslipVerification.employee_id.in_((staff_id, admin_id))
+            ).delete(synchronize_session=False)
+            for employee_id in (staff_id, admin_id):
+                db.session.delete(db.session.get(Employee, employee_id))
             db.session.commit()

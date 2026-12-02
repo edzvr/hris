@@ -8082,10 +8082,29 @@ def hr_documents():
     is_admin = 'admin' in str(current_user.role or '').lower()
     if request.method == 'POST':
         action = request.form.get('action')
+        if action in {'archive', 'restore'}:
+            if not is_admin:
+                return 'Access denied', 403
+            document = HRDocument.query.get_or_404(
+                request.form.get('document_id', type=int)
+            )
+            document.archived_at = (
+                datetime.utcnow() if action == 'archive' else None
+            )
+            document.updated_at = datetime.utcnow()
+            db.session.commit()
+            flash(
+                'HR document archived.' if action == 'archive'
+                else 'HR document restored.',
+                'success',
+            )
+            return redirect(url_for('hr_documents'))
         if action in {'respond', 'sign'}:
             document = HRDocument.query.get_or_404(request.form.get('document_id', type=int))
             if is_admin or document.employee_id != current_user.id:
                 return 'Access denied', 403
+            if document.archived_at is not None:
+                abort(404)
             if action == 'respond':
                 if document.status == 'Draft':
                     return 'Draft documents are not available to employees.', 409
@@ -8159,6 +8178,8 @@ def hr_documents():
             if not is_admin:
                 return 'Access denied', 403
             document = HRDocument.query.get_or_404(request.form.get('document_id', type=int))
+            if document.archived_at is not None:
+                return 'Archived documents must be restored before updating.', 409
             if not document.signature_required or document.status != 'Issued' or document.employee_signed_at:
                 return 'Document is not awaiting an employee signature.', 409
             if document.document_type == 'Liability Agreement' and (
@@ -8211,6 +8232,8 @@ def hr_documents():
             if not is_admin:
                 return 'Access denied', 403
             document = HRDocument.query.get_or_404(request.form.get('document_id', type=int))
+            if document.archived_at is not None:
+                return 'Archived documents must be restored before updating.', 409
             if document.status != 'Draft':
                 return 'Only draft documents can be issued.', 409
             if document.document_type == 'Liability Agreement' and (
@@ -8356,7 +8379,12 @@ def hr_documents():
         flash('HR document saved.', 'success')
         return redirect(url_for('hr_documents'))
     if is_admin:
-        documents = HRDocument.query.order_by(HRDocument.created_at.desc()).all()
+        documents = HRDocument.query.filter(
+            HRDocument.archived_at.is_(None),
+        ).order_by(HRDocument.created_at.desc()).all()
+        archived_documents = HRDocument.query.filter(
+            HRDocument.archived_at.isnot(None),
+        ).order_by(HRDocument.created_at.desc()).all()
         employees = Employee.query.filter(Employee.first_name.isnot(None), Employee.last_name.isnot(None)).order_by(Employee.last_name, Employee.first_name).all()
         liabilities = [
             liability for liability in EmployeeLiability.query.filter(
@@ -8368,12 +8396,15 @@ def hr_documents():
         documents = HRDocument.query.filter(
             HRDocument.employee_id == current_user.id,
             HRDocument.status != 'Draft',
+            HRDocument.archived_at.is_(None),
         ).order_by(HRDocument.created_at.desc()).all()
+        archived_documents = []
         employees = []
         liabilities = []
     return render_template(
         'hr_documents.html',
         documents=documents,
+        archived_documents=archived_documents,
         employees=employees,
         liabilities=liabilities,
         document_types=HR_DOCUMENT_TYPES,
@@ -8389,9 +8420,12 @@ def hr_documents():
 @login_required
 def download_hr_document(document_id):
     document = HRDocument.query.get_or_404(document_id)
-    if document.employee_id != current_user.id and 'admin' not in str(current_user.role or '').lower():
+    is_admin = 'admin' in str(current_user.role or '').lower()
+    if document.employee_id != current_user.id and not is_admin:
         return 'Access denied', 403
-    if document.status == 'Draft' and 'admin' not in str(current_user.role or '').lower():
+    if document.archived_at is not None and not is_admin:
+        abort(404)
+    if document.status == 'Draft' and not is_admin:
         abort(404)
     download_name = secure_filename(f'HR_Document_{document.id}_{document.document_type}.pdf') or f'HR_Document_{document.id}.pdf'
     return send_file(hr_document_pdf(document), as_attachment=True, download_name=download_name, mimetype='application/pdf')
@@ -8401,14 +8435,28 @@ def download_hr_document(document_id):
 @login_required
 def view_hr_document_attachment(document_id):
     document = HRDocument.query.get_or_404(document_id)
-    if document.employee_id != current_user.id and 'admin' not in str(current_user.role or '').lower():
+    is_admin = 'admin' in str(current_user.role or '').lower()
+    if document.employee_id != current_user.id and not is_admin:
         return 'Access denied', 403
-    if not document.attachment_filename or (document.status == 'Draft' and 'admin' not in str(current_user.role or '').lower()):
+    if document.archived_at is not None and not is_admin:
+        abort(404)
+    if not document.attachment_filename or (document.status == 'Draft' and not is_admin):
         abort(404)
     attachment_path = os.path.join(
         app.config['HR_DOCUMENTS_FOLDER'], str(document.employee_id), document.attachment_filename,
     )
     if not os.path.isfile(attachment_path):
+        if document.document_type == 'Loan Deduction Agreement':
+            logger.warning(
+                'Loan agreement PDF is missing for HR document %s; regenerating from its saved body.',
+                document.id,
+            )
+            return send_file(
+                hr_document_pdf(document),
+                mimetype='application/pdf',
+                as_attachment=False,
+                download_name=document.attachment_original_name or 'Loan_Agreement.pdf',
+            )
         abort(404)
     return send_file(
         attachment_path,
@@ -8422,8 +8470,11 @@ def view_hr_document_attachment(document_id):
 @login_required
 def view_wet_signed_hr_document(document_id):
     document = HRDocument.query.get_or_404(document_id)
-    if document.employee_id != current_user.id and 'admin' not in str(current_user.role or '').lower():
+    is_admin = 'admin' in str(current_user.role or '').lower()
+    if document.employee_id != current_user.id and not is_admin:
         return 'Access denied', 403
+    if document.archived_at is not None and not is_admin:
+        abort(404)
     if not document.wet_signed_filename:
         abort(404)
     signed_path = os.path.join(
