@@ -12963,6 +12963,7 @@ def review_loan_request(loan_id, decision):
     loan_record.approver = current_user.full_name()
     agreement_path = None
     if decision == 'Approved':
+        previous_outstanding = float(employee.loan_balance or 0)
         available_limit = float(loan_limit_breakdown(employee)['remaining_limit'])
         if float(loan_record.amount or 0) > available_limit:
             loan_record.remarks = (
@@ -12971,7 +12972,9 @@ def review_loan_request(loan_id, decision):
             )
         apply_approved_loan_balance(loan_record)
         try:
-            agreement_path = create_loan_agreement_draft(loan_record, current_user)
+            agreement_path = create_loan_agreement_draft(
+                loan_record, current_user, previous_outstanding,
+            )
             db.session.commit()
         except (OSError, SQLAlchemyError):
             db.session.rollback()
@@ -13370,12 +13373,25 @@ def loan():
                            print_mode=False)
 
 
-def loan_agreement_body(loan, deduction_per_cutoff):
+def loan_agreement_body(loan, deduction_per_cutoff, previous_outstanding=None):
     employee_name = loan.employee.full_name()
+    if previous_outstanding is None:
+        balance_lines = [
+            f"Current total outstanding loan balance (including prior-system balance): "
+            f"PHP {float(loan.employee.loan_balance or 0):,.2f}",
+        ]
+    else:
+        total_outstanding = float(loan.employee.loan_balance or 0)
+        balance_lines = [
+            f"Prior outstanding loan balance (including prior-system balance): "
+            f"PHP {float(previous_outstanding):,.2f}",
+            f"Total outstanding loan balance after this approval: PHP {total_outstanding:,.2f}",
+        ]
     return "\n".join([
         "EMPLOYEE LOAN AGREEMENT",
         f"Employee: {employee_name}",
-        f"Loan Amount: PHP {float(loan.amount):,.2f}",
+        f"New loan amount (this application): PHP {float(loan.amount):,.2f}",
+        *balance_lines,
         f"Reason filed by employee: {loan.reason}",
         f"Deduction per cutoff: PHP {deduction_per_cutoff:,.2f}",
         "",
@@ -13394,7 +13410,7 @@ def loan_agreement_body(loan, deduction_per_cutoff):
     ])
 
 
-def loan_agreement_pdf_bytes(loan, deduction_per_cutoff):
+def loan_agreement_pdf_bytes(loan, deduction_per_cutoff, previous_outstanding=None):
     from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib.pagesizes import letter
@@ -13411,7 +13427,9 @@ def loan_agreement_pdf_bytes(loan, deduction_per_cutoff):
         'LoanAgreementBody', parent=styles['BodyText'], leading=17, spaceAfter=10,
     )
     story = []
-    for line_number, line in enumerate(loan_agreement_body(loan, deduction_per_cutoff).splitlines()):
+    for line_number, line in enumerate(
+        loan_agreement_body(loan, deduction_per_cutoff, previous_outstanding).splitlines()
+    ):
         if line_number == 0:
             story.append(Paragraph(escape(line), title_style))
         elif line:
@@ -13422,7 +13440,7 @@ def loan_agreement_pdf_bytes(loan, deduction_per_cutoff):
     return buffer.getvalue()
 
 
-def create_loan_agreement_draft(loan, administrator):
+def create_loan_agreement_draft(loan, administrator, previous_outstanding):
     loan_reference = f'LOAN-{loan.id:06d}'
     existing_document = HRDocument.query.filter_by(
         document_type='Loan Deduction Agreement',
@@ -13432,14 +13450,16 @@ def create_loan_agreement_draft(loan, administrator):
         return None
 
     agreement_bytes = loan_agreement_pdf_bytes(
-        loan, float(loan.deduction_per_cutoff),
+        loan, float(loan.deduction_per_cutoff), previous_outstanding,
     )
     filename = f'Loan_Agreement_{loan_reference}.pdf'
     document = HRDocument(
         employee_id=loan.employee_id,
         document_type='Loan Deduction Agreement',
         subject=f'Employee Loan Agreement - {loan_reference}',
-        body=loan_agreement_body(loan, float(loan.deduction_per_cutoff)),
+        body=loan_agreement_body(
+            loan, float(loan.deduction_per_cutoff), previous_outstanding,
+        ),
         effective_date=loan.decision_date.date() if loan.decision_date else None,
         related_reference=loan_reference,
         status='Draft',

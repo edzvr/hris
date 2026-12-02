@@ -76,7 +76,7 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
 
     with app.app_context():
         employee = db.session.get(Employee, staff_id)
-        employee.loan_balance = 0
+        employee.loan_balance = 3500
         db.session.commit()
 
     response = staff.post('/loan', data={
@@ -113,17 +113,28 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
         agreement_id = agreement.id
         assert approved.status == 'Approved'
         assert approved.remarks.startswith('Admin override approved:')
-        assert employee.loan_balance == 50000
+        assert employee.loan_balance == 53500
         assert employee.loan_deduction_per_cutoff == 500
         assert agreement.status == 'Draft'
         assert agreement.signature_required is True
-        assert 'PHP 50,000.00' in agreement.body
+        assert 'New loan amount (this application): PHP 50,000.00' in agreement.body
+        assert (
+            'Prior outstanding loan balance (including prior-system balance): '
+            'PHP 3,500.00'
+        ) in agreement.body
+        assert 'Total outstanding loan balance after this approval: PHP 53,500.00' in agreement.body
         assert agreement.attachment_sha256
         assert not loan_notifications
 
     agreement_pdf = admin.get(f'/hr-documents/{agreement_id}/attachment')
     assert agreement_pdf.status_code == 200
     assert agreement_pdf.data.startswith(b'%PDF-')
+    agreement_pdf_text = '\n'.join(
+        page.extract_text() or ''
+        for page in PdfReader(BytesIO(agreement_pdf.data)).pages
+    )
+    assert 'PHP 3,500.00' in agreement_pdf_text
+    assert 'PHP 53,500.00' in agreement_pdf_text
     assert b'Approved loan applications automatically create a draft agreement here' in admin.get('/hr-documents').data
 
     email_messages = []
