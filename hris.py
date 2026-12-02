@@ -1671,24 +1671,35 @@ def stamp_download_response(response):
         writer.add_page(page)
         if page_number == len(source_pdf.pages) - 1:
             stamped_page = writer.pages[-1]
-            footer_height = 40
-            stamped_page.add_transformation(
-                Transformation().translate(ty=footer_height)
-            )
-            stamped_page.mediabox.upper_right = (
-                float(page.mediabox.right),
-                float(page.mediabox.top) + footer_height,
-            )
-            stamped_page.cropbox = stamped_page.mediabox
-            page_size = (
-                float(page.mediabox.width),
-                float(page.mediabox.height) + footer_height,
-            )
+            loan_agreement = getattr(response, '_hr_loan_agreement_pdf', False)
+            if loan_agreement:
+                page_size = (float(page.mediabox.width), float(page.mediabox.height))
+            else:
+                footer_height = 40
+                stamped_page.add_transformation(
+                    Transformation().translate(ty=footer_height)
+                )
+                stamped_page.mediabox.upper_right = (
+                    float(page.mediabox.right),
+                    float(page.mediabox.top) + footer_height,
+                )
+                stamped_page.cropbox = stamped_page.mediabox
+                page_size = (
+                    float(page.mediabox.width),
+                    float(page.mediabox.height) + footer_height,
+                )
             stamp_buffer = io.BytesIO()
             stamp_pdf = canvas.Canvas(stamp_buffer, pagesize=page_size)
+            downloaded_by_text = f'Downloaded by: {downloaded_by}'
+            stamp_font_size = 7
+            if loan_agreement:
+                stamp_width = stamp_pdf.stringWidth(downloaded_by_text, 'Helvetica', stamp_font_size)
+                if stamp_width > 390:
+                    stamp_font_size *= 390 / stamp_width
+            stamp_pdf.setFont('Helvetica', stamp_font_size)
+            stamp_pdf.drawString(50 if loan_agreement else 30, 84 if loan_agreement else 24, downloaded_by_text)
             stamp_pdf.setFont('Helvetica', 7)
-            stamp_pdf.drawString(30, 24, f'Downloaded by: {downloaded_by}')
-            stamp_pdf.drawString(30, 12, f'Downloaded at: {timestamp_text}')
+            stamp_pdf.drawString(50 if loan_agreement else 30, 74 if loan_agreement else 12, f'Downloaded at: {timestamp_text}')
             stamp_pdf.save()
             stamp_buffer.seek(0)
             stamp_page = PdfReader(stamp_buffer).pages[0]
@@ -7910,24 +7921,28 @@ def hr_document_pdf(document, body_override=None, status_override=None, require_
         }
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=letter)
+    is_loan_agreement = document.document_type == 'Loan Deduction Agreement'
+    header_offset = 70 if is_loan_agreement else 0
+    footer_offset = 60 if is_loan_agreement else 0
+    signed_page_offset = 40 if is_loan_agreement else 0
     pdf.setFont('Helvetica-Bold', 14)
-    pdf.drawString(50, 780, payroll_company_name(employee))
+    pdf.drawString(50, 780 - header_offset, payroll_company_name(employee))
     pdf.setFont('Helvetica-Bold', 13)
-    pdf.drawString(50, 758, HR_DOCUMENT_TYPES.get(document.document_type, document.document_type).upper())
+    pdf.drawString(50, 758 - header_offset, HR_DOCUMENT_TYPES.get(document.document_type, document.document_type).upper())
     pdf.setFont('Helvetica', 10)
-    pdf.drawString(50, 735, f'Document ID: {verification["document_id"]}')
-    pdf.drawString(50, 720, f'Employee: {employee.full_name()} (ID: {employee.id})')
-    pdf.drawString(50, 705, f'Subject: {document.subject}')
-    pdf.drawString(50, 690, f'Status: {status_override or document.status}')
-    pdf.drawString(300, 735, f'Prepared by: {prepared_by[:34]}')
-    pdf.drawString(300, 720, f'Generated: {datetime.now().strftime("%Y-%m-%d %H:%M")}')
+    pdf.drawString(50, 735 - header_offset, f'Document ID: {verification["document_id"]}')
+    pdf.drawString(50, 720 - header_offset, f'Employee: {employee.full_name()} (ID: {employee.id})')
+    pdf.drawString(50, 705 - header_offset, f'Subject: {document.subject}')
+    pdf.drawString(50, 690 - header_offset, f'Status: {status_override or document.status}')
+    pdf.drawString(300, 735 - header_offset, f'Prepared by: {prepared_by[:34]}')
+    pdf.drawString(300, 720 - header_offset, f'Generated: {datetime.now().strftime("%Y-%m-%d %H:%M")}')
     if document.issued_at:
-        pdf.drawString(300, 705, f'Issued: {document.issued_at.strftime("%Y-%m-%d %H:%M")}')
+        pdf.drawString(300, 705 - header_offset, f'Issued: {document.issued_at.strftime("%Y-%m-%d %H:%M")}')
     if document.acknowledged_at:
-        pdf.drawString(300, 690, f'Acknowledged: {document.acknowledged_at.strftime("%Y-%m-%d %H:%M")}')
+        pdf.drawString(300, 690 - header_offset, f'Acknowledged: {document.acknowledged_at.strftime("%Y-%m-%d %H:%M")}')
     if document.employee_response:
-        pdf.drawString(300, 675, f'Responded: {document.updated_at.strftime("%Y-%m-%d %H:%M") if document.updated_at else "Recorded"}')
-    y = 640
+        pdf.drawString(300, 675 - header_offset, f'Responded: {document.updated_at.strftime("%Y-%m-%d %H:%M") if document.updated_at else "Recorded"}')
+    y = 640 - header_offset
     text_object = pdf.beginText(50, y)
     text_object.setFont('Helvetica', 10)
     body = document.body if body_override is None else body_override
@@ -7937,10 +7952,10 @@ def hr_document_pdf(document, body_override=None, status_override=None, require_
         paragraphs += document.employee_response.splitlines()
     for paragraph in paragraphs:
         for line in simpleSplit(paragraph, 'Helvetica', 10, 512) or ['']:
-            if y < 150:
+            if y < 150 + footer_offset:
                 pdf.drawText(text_object)
                 pdf.showPage()
-                y = 760
+                y = 710 if is_loan_agreement else 760
                 text_object = pdf.beginText(50, y)
                 text_object.setFont('Helvetica', 10)
             text_object.textLine(line)
@@ -7950,30 +7965,30 @@ def hr_document_pdf(document, body_override=None, status_override=None, require_
     footer_note = hr_document_footer_note(document.document_type)
     if footer_note:
         for index, line in enumerate(simpleSplit(footer_note, 'Helvetica', 8, 512)):
-            pdf.drawString(50, 132 - index * 10, line)
-    pdf.line(45, 112, 205, 112)
-    pdf.line(225, 112, 385, 112)
-    pdf.line(405, 112, 555, 112)
-    pdf.drawString(45, 96, 'Employee Signature / Date')
-    pdf.drawString(225, 96, 'Authorized Employer Signature / Date')
-    pdf.drawString(405, 96, 'HR / Witness Signature / Date')
+            pdf.drawString(50, 132 + footer_offset - index * 10, line)
+    pdf.line(45, 112 + footer_offset, 205, 112 + footer_offset)
+    pdf.line(225, 112 + footer_offset, 385, 112 + footer_offset)
+    pdf.line(405, 112 + footer_offset, 555, 112 + footer_offset)
+    pdf.drawString(45, 96 + footer_offset, 'Employee Signature / Date')
+    pdf.drawString(225, 96 + footer_offset, 'Authorized Employer Signature / Date')
+    pdf.drawString(405, 96 + footer_offset, 'HR / Witness Signature / Date')
     if document.employee_signed_at:
         pdf.showPage()
         pdf.setFont('Helvetica-Bold', 13)
-        pdf.drawString(50, 750, 'EMPLOYEE ELECTRONIC SIGNATURE RECORD')
+        pdf.drawString(50, 750 - signed_page_offset, 'EMPLOYEE ELECTRONIC SIGNATURE RECORD')
         pdf.setFont('Helvetica', 10)
-        pdf.drawString(50, 728, f'Employee: {document.employee_signature_name or employee.full_name()}')
-        pdf.drawString(50, 712, f'Signed: {document.employee_signed_at.strftime("%Y-%m-%d %H:%M UTC")}')
-        pdf.drawString(50, 696, f'Method: {document.employee_signature_method or "Electronic"}')
+        pdf.drawString(50, 728 - signed_page_offset, f'Employee: {document.employee_signature_name or employee.full_name()}')
+        pdf.drawString(50, 712 - signed_page_offset, f'Signed: {document.employee_signed_at.strftime("%Y-%m-%d %H:%M UTC")}')
+        pdf.drawString(50, 696 - signed_page_offset, f'Method: {document.employee_signature_method or "Electronic"}')
         if document.attachment_sha256:
-            pdf.drawString(50, 680, f'Original attachment SHA-256: {document.attachment_sha256}')
+            pdf.drawString(50, 680 - signed_page_offset, f'Original attachment SHA-256: {document.attachment_sha256}')
         if document.wet_signed_sha256:
-            pdf.drawString(50, 664, f'Wet-signed copy SHA-256: {document.wet_signed_sha256}')
+            pdf.drawString(50, 664 - signed_page_offset, f'Wet-signed copy SHA-256: {document.wet_signed_sha256}')
             pdf.drawString(
-                50, 648,
+                50, 648 - signed_page_offset,
                 f'Wet-signed copy recorded by: {document.wet_signer.full_name() if document.wet_signer else "Admin"}',
             )
-        text = pdf.beginText(50, 620)
+        text = pdf.beginText(50, 620 - signed_page_offset)
         text.setFont('Helvetica', 10)
         for paragraph in (document.employee_signature_statement or '').splitlines():
             for line in simpleSplit(paragraph, 'Helvetica', 10, 512) or ['']:
@@ -7986,20 +8001,20 @@ def hr_document_pdf(document, body_override=None, status_override=None, require_
                 signature_bytes = base64.b64decode(encoded, validate=True)
                 pdf.drawImage(
                     ImageReader(io.BytesIO(signature_bytes)),
-                    50, 470, width=220, height=70, preserveAspectRatio=True, mask='auto',
+                    50, 470 - signed_page_offset, width=220, height=70, preserveAspectRatio=True, mask='auto',
                 )
             except (OSError, ValueError, TypeError, base64.binascii.Error):
                 logger.warning('Could not render electronic signature for HR document %s', document.id)
-        pdf.line(50, 455, 300, 455)
-        pdf.drawString(50, 438, f'{document.employee_signature_name or employee.full_name()} / Employee')
-        pdf.drawString(50, 422, 'This page records the signature or wet-signed copy held in HRIS.')
+        pdf.line(50, 455 - signed_page_offset, 300, 455 - signed_page_offset)
+        pdf.drawString(50, 438 - signed_page_offset, f'{document.employee_signature_name or employee.full_name()} / Employee')
+        pdf.drawString(50, 422 - signed_page_offset, 'This page records the signature or wet-signed copy held in HRIS.')
     qr_bytes = generate_qr_image_bytes(verification['verify_url']) if verification.get('verify_url') else None
     if require_verification and not qr_bytes:
         raise RuntimeError('Could not generate the HR document verification QR code.')
     if qr_bytes:
-        pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 455, 12, width=70, height=70)
+        pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 455, 12 + footer_offset, width=70, height=70)
     pdf.setFont('Helvetica-Oblique', 8)
-    pdf.drawString(50, 36, 'Scan QR to verify this HRIS-generated document.')
+    pdf.drawString(50, 36 + footer_offset, 'Scan QR to verify this HRIS-generated document.')
     pdf.save()
     buffer.seek(0)
     return buffer
@@ -8641,20 +8656,24 @@ def download_hr_document(document_id):
         download_name = secure_filename(
             document.attachment_original_name or f'HR_Document_{document.id}.pdf'
         ) or f'HR_Document_{document.id}.pdf'
-        return send_file(
+        response = send_file(
             hr_document_pdf(document, agreement_body, require_verification=True),
             as_attachment=True,
             download_name=download_name,
             mimetype='application/pdf',
         )
-    download_name = secure_filename(f'HR_Document_{document.id}_{document.document_type}.pdf') or f'HR_Document_{document.id}.pdf'
-    return send_file(
-        hr_document_pdf(
-            document,
-            require_verification=document.status == 'Draft' and is_generated_loan_agreement(document),
-        ),
-        as_attachment=True, download_name=download_name, mimetype='application/pdf',
-    )
+    else:
+        download_name = secure_filename(f'HR_Document_{document.id}_{document.document_type}.pdf') or f'HR_Document_{document.id}.pdf'
+        response = send_file(
+            hr_document_pdf(
+                document,
+                require_verification=document.status == 'Draft' and is_generated_loan_agreement(document),
+            ),
+            as_attachment=True, download_name=download_name, mimetype='application/pdf',
+        )
+    if document.document_type == 'Loan Deduction Agreement':
+        response._hr_loan_agreement_pdf = True
+    return response
 
 
 @app.route('/hr-documents/<int:document_id>/attachment')

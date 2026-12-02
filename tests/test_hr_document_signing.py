@@ -2,11 +2,12 @@ import base64
 import hashlib
 import struct
 import zlib
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.generic import ContentStream
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
 import hris
@@ -44,6 +45,30 @@ def tiny_signature_png():
         + chunk(b'IDAT', pixels)
         + chunk(b'IEND', b'')
     )
+
+
+def assert_loan_pdf_vertical_margins(reader):
+    qr_found = False
+    for page in reader.pages:
+        assert float(page.mediabox.height) == 792
+        y = None
+        leading = 0
+        image_matrix = None
+        for operands, operator in ContentStream(page.get_contents(), reader).operations:
+            if operator == b'Tm':
+                y = float(operands[5])
+            elif operator == b'TL':
+                leading = float(operands[0])
+            elif operator == b'T*' and y is not None:
+                y -= leading
+            elif operator in (b'Tj', b'TJ') and y is not None:
+                assert 74 <= y <= 710, (y, operands)
+            elif operator == b'cm':
+                image_matrix = [float(value) for value in operands]
+            elif operator == b'Do' and image_matrix and image_matrix[:4] == [70, 0, 0, 70]:
+                assert image_matrix[5] >= 72
+                qr_found = True
+    assert qr_found
 
 
 def test_loan_deduction_agreement_sets_php_500_per_cutoff_minimum():
@@ -499,6 +524,11 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
     try:
         page = client.get('/hr-documents')
         assert b'Current total outstanding loan balance' in page.data
+        preview = client.get(f'/hr-documents/{document_id}/attachment')
+        assert preview.status_code == 200
+        single_page = PdfReader(BytesIO(preview.data))
+        assert len(single_page.pages) == 1
+        assert_loan_pdf_vertical_margins(single_page)
         with client.session_transaction() as session:
             csrf = session['hr_document_csrf']
         body = (
@@ -515,10 +545,14 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
             response = client.get(f'/hr-documents/{document_id}/{endpoint}')
             assert response.status_code == 200
             reader = PdfReader(BytesIO(response.data))
+            assert_loan_pdf_vertical_margins(reader)
             text = '\n'.join(
                 page.extract_text() or ''
                 for page in reader.pages
             )
+            if endpoint == 'download':
+                assert 'Downloaded by:' in text
+                assert 'Downloaded at:' in text
             assert 'including additional loans.' in text.replace('\n', ' ')
             assert 'Current total outstanding loan balance' not in text
             assert 'Employee Signature / Date' in text
@@ -547,6 +581,7 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
         assert messages
         emailed_pdf = messages[0][0][1]
         emailed_reader = PdfReader(BytesIO(emailed_pdf))
+        assert_loan_pdf_vertical_margins(emailed_reader)
         emailed = '\n'.join(
             page.extract_text() or ''
             for page in emailed_reader.pages
@@ -564,6 +599,11 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
             assert saved.body == body.strip()
             assert saved.draft_edited
             assert saved.attachment_sha256 == hashlib.sha256(emailed_pdf).hexdigest()
+            saved.employee_signed_at = datetime.utcnow()
+            db.session.commit()
+            signed_reader = PdfReader(hris.hr_document_pdf(saved, require_verification=True))
+            assert 'EMPLOYEE ELECTRONIC SIGNATURE RECORD' in signed_reader.pages[-1].extract_text()
+            assert_loan_pdf_vertical_margins(signed_reader)
         assert client.post('/hr-documents', data={
             'action': 'edit_draft', 'document_id': str(document_id),
             'csrf_token': csrf, 'subject': 'Changed after issue', 'body': 'Changed',
