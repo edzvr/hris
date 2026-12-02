@@ -7884,7 +7884,7 @@ def hr_document_footer_note(document_type):
     return None
 
 
-def hr_document_pdf(document, body_override=None):
+def hr_document_pdf(document, body_override=None, status_override=None, require_verification=False):
     employee = document.employee
     prepared_by = document.creator.full_name() if document.creator else 'Admin / HR'
     try:
@@ -7901,6 +7901,8 @@ def hr_document_pdf(document, body_override=None):
             db.session.commit()
     except Exception:
         db.session.rollback()
+        if require_verification:
+            raise
         logger.exception('HR document verification failed; generating fallback PDF for document %s', document.id)
         verification = {
             'document_id': document.document_id or f'HRD-{document.id:06d}',
@@ -7916,7 +7918,7 @@ def hr_document_pdf(document, body_override=None):
     pdf.drawString(50, 735, f'Document ID: {verification["document_id"]}')
     pdf.drawString(50, 720, f'Employee: {employee.full_name()} (ID: {employee.id})')
     pdf.drawString(50, 705, f'Subject: {document.subject}')
-    pdf.drawString(50, 690, f'Status: {document.status}')
+    pdf.drawString(50, 690, f'Status: {status_override or document.status}')
     pdf.drawString(300, 735, f'Prepared by: {prepared_by[:34]}')
     pdf.drawString(300, 720, f'Generated: {datetime.now().strftime("%Y-%m-%d %H:%M")}')
     if document.issued_at:
@@ -7935,7 +7937,7 @@ def hr_document_pdf(document, body_override=None):
         paragraphs += document.employee_response.splitlines()
     for paragraph in paragraphs:
         for line in simpleSplit(paragraph, 'Helvetica', 10, 512) or ['']:
-            if y < 130:
+            if y < 150:
                 pdf.drawText(text_object)
                 pdf.showPage()
                 y = 760
@@ -7948,13 +7950,13 @@ def hr_document_pdf(document, body_override=None):
     footer_note = hr_document_footer_note(document.document_type)
     if footer_note:
         for index, line in enumerate(simpleSplit(footer_note, 'Helvetica', 8, 512)):
-            pdf.drawString(50, 112 - index * 10, line)
-    pdf.line(45, 92, 205, 92)
-    pdf.line(225, 92, 385, 92)
-    pdf.line(405, 92, 555, 92)
-    pdf.drawString(45, 76, 'Employee Signature / Date')
-    pdf.drawString(225, 76, 'Authorized Employer Signature / Date')
-    pdf.drawString(405, 76, 'HR / Witness Signature / Date')
+            pdf.drawString(50, 132 - index * 10, line)
+    pdf.line(45, 112, 205, 112)
+    pdf.line(225, 112, 385, 112)
+    pdf.line(405, 112, 555, 112)
+    pdf.drawString(45, 96, 'Employee Signature / Date')
+    pdf.drawString(225, 96, 'Authorized Employer Signature / Date')
+    pdf.drawString(405, 96, 'HR / Witness Signature / Date')
     if document.employee_signed_at:
         pdf.showPage()
         pdf.setFont('Helvetica-Bold', 13)
@@ -7992,6 +7994,8 @@ def hr_document_pdf(document, body_override=None):
         pdf.drawString(50, 438, f'{document.employee_signature_name or employee.full_name()} / Employee')
         pdf.drawString(50, 422, 'This page records the signature or wet-signed copy held in HRIS.')
     qr_bytes = generate_qr_image_bytes(verification['verify_url']) if verification.get('verify_url') else None
+    if require_verification and not qr_bytes:
+        raise RuntimeError('Could not generate the HR document verification QR code.')
     if qr_bytes:
         pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 455, 12, width=70, height=70)
     pdf.setFont('Helvetica-Oblique', 8)
@@ -8381,21 +8385,28 @@ def hr_documents():
             is_loan_agreement = document.document_type == 'Loan Deduction Agreement'
             refreshed_agreement = None
             stored_agreement_path = None
+            replaced_agreement_filename = None
             if is_loan_agreement:
                 refreshed_agreement = refresh_stale_loan_agreement_draft(document)
-                if refreshed_agreement:
-                    agreement_body, attachment_bytes = refreshed_agreement
+                if refreshed_agreement or is_generated_loan_agreement(document):
+                    agreement_body = refreshed_agreement[0] if refreshed_agreement else document.body
                     try:
+                        attachment_bytes = hr_document_pdf(
+                            document, agreement_body, status_override='Issued',
+                            require_verification=True,
+                        ).getvalue()
                         stored_filename, stored_agreement_path = store_hr_pdf(
                             document.employee_id, attachment_bytes,
                         )
-                    except OSError:
+                    except (OSError, SQLAlchemyError, RuntimeError, ValueError):
+                        db.session.rollback()
                         logger.exception(
-                            'Could not save refreshed loan agreement PDF for HR document %s.',
+                            'Could not generate verified loan agreement PDF for HR document %s.',
                             document.id,
                         )
-                        flash('The refreshed loan agreement PDF could not be saved, so it was not issued.', 'danger')
+                        flash('The verified loan agreement PDF could not be generated, so it was not issued. Please try again.', 'danger')
                         return redirect(url_for('hr_documents'))
+                    replaced_agreement_filename = document.attachment_filename
                     document.body = agreement_body
                     document.attachment_filename = stored_filename
                     document.attachment_sha256 = hashlib.sha256(
@@ -8446,7 +8457,6 @@ def hr_documents():
                 db.session.rollback()
                 if (
                     is_loan_agreement
-                    and refreshed_agreement
                     and stored_agreement_path
                     and os.path.exists(stored_agreement_path)
                 ):
@@ -8457,8 +8467,14 @@ def hr_documents():
                 logger.exception('Could not issue HR document %s.', document.id)
                 flash('The HR document could not be issued. Please try again.', 'danger')
                 return redirect(url_for('hr_documents'))
+            if replaced_agreement_filename:
+                try:
+                    remove_hr_pdf(document.employee_id, replaced_agreement_filename)
+                except (OSError, ValueError):
+                    logger.exception('Could not remove replaced loan agreement PDF for HR document %s.', document.id)
+                    flash('Agreement issued, but the previous draft PDF could not be removed. Contact an administrator.', 'warning')
             if document.employee.email:
-                if is_generated_loan_agreement(document):
+                if is_loan_agreement:
                     sent = send_notification_email(
                         [document.employee.email],
                         f'Loan agreement ready for signature: {document.subject}',
@@ -8626,13 +8642,19 @@ def download_hr_document(document_id):
             document.attachment_original_name or f'HR_Document_{document.id}.pdf'
         ) or f'HR_Document_{document.id}.pdf'
         return send_file(
-            hr_document_pdf(document, agreement_body),
+            hr_document_pdf(document, agreement_body, require_verification=True),
             as_attachment=True,
             download_name=download_name,
             mimetype='application/pdf',
         )
     download_name = secure_filename(f'HR_Document_{document.id}_{document.document_type}.pdf') or f'HR_Document_{document.id}.pdf'
-    return send_file(hr_document_pdf(document), as_attachment=True, download_name=download_name, mimetype='application/pdf')
+    return send_file(
+        hr_document_pdf(
+            document,
+            require_verification=document.status == 'Draft' and is_generated_loan_agreement(document),
+        ),
+        as_attachment=True, download_name=download_name, mimetype='application/pdf',
+    )
 
 
 @app.route('/hr-documents/<int:document_id>/attachment')
@@ -8647,10 +8669,12 @@ def view_hr_document_attachment(document_id):
     if not document.attachment_filename or (document.status == 'Draft' and not is_admin):
         abort(404)
     refreshed_agreement = refresh_stale_loan_agreement_draft(document)
-    if refreshed_agreement:
-        agreement_body, _ = refreshed_agreement
+    if refreshed_agreement or (
+        document.status == 'Draft' and is_generated_loan_agreement(document)
+    ):
+        agreement_body = refreshed_agreement[0] if refreshed_agreement else document.body
         return send_file(
-            hr_document_pdf(document, agreement_body),
+            hr_document_pdf(document, agreement_body, require_verification=True),
             mimetype='application/pdf',
             as_attachment=False,
             download_name=document.attachment_original_name or 'Loan_Agreement.pdf',
@@ -8659,7 +8683,7 @@ def view_hr_document_attachment(document_id):
         app.config['HR_DOCUMENTS_FOLDER'], str(document.employee_id), document.attachment_filename,
     )
     if not os.path.isfile(attachment_path):
-        if document.document_type == 'Loan Deduction Agreement':
+        if is_generated_loan_agreement(document):
             logger.warning(
                 'Loan agreement PDF is missing for HR document %s; regenerating from its saved body.',
                 document.id,

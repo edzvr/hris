@@ -135,6 +135,8 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
     )
     assert 'PHP 3,500.00' in agreement_pdf_text
     assert 'PHP 53,500.00' in agreement_pdf_text
+    assert 'Employee Signature / Date' in agreement_pdf_text
+    assert any(len(page.images) for page in PdfReader(BytesIO(agreement_pdf.data)).pages)
     assert b'Approved loan applications automatically create a draft agreement here' in admin.get('/hr-documents').data
 
     email_messages = []
@@ -153,6 +155,13 @@ def test_staff_can_submit_over_limit_application_and_admin_override_is_visible(p
     assert email_messages[0][0] == ['auto.loan.staff@example.com']
     assert email_messages[0][3][0][2] == 'application/pdf'
     assert email_messages[0][3][0][1].startswith(b'%PDF-')
+    issued_pdf = email_messages[0][3][0][1]
+    issued_reader = PdfReader(BytesIO(issued_pdf))
+    assert any(len(page.images) for page in issued_reader.pages)
+    assert 'Employee Signature / Date' in '\n'.join(
+        page.extract_text() or '' for page in issued_reader.pages
+    )
+    assert admin.get(f'/hr-documents/{agreement_id}/attachment').data == issued_pdf
 
     staff_hr_documents = staff.get('/hr-documents')
     assert staff_hr_documents.status_code == 200

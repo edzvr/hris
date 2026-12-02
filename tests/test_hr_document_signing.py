@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import struct
 import zlib
 from datetime import date
@@ -505,7 +506,7 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
             'Only one regular company loan deduction applies per employee each cutoff, '
             'including additional loans. The final deduction cannot exceed the remaining balance. '
             'A cutoff may be skipped only with an approved skip request.'
-        )
+        ) + '\n' + ('Additional agreement terms for review.\n' * 40)
         assert client.post('/hr-documents', data={
             'action': 'edit_draft', 'document_id': str(document_id),
             'csrf_token': csrf, 'subject': 'Edited loan agreement', 'body': body,
@@ -513,31 +514,56 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
         for endpoint in ('download', 'attachment'):
             response = client.get(f'/hr-documents/{document_id}/{endpoint}')
             assert response.status_code == 200
+            reader = PdfReader(BytesIO(response.data))
             text = '\n'.join(
                 page.extract_text() or ''
-                for page in PdfReader(BytesIO(response.data)).pages
+                for page in reader.pages
             )
             assert 'including additional loans.' in text.replace('\n', ' ')
             assert 'Current total outstanding loan balance' not in text
+            assert 'Employee Signature / Date' in text
+            assert 'Authorized Employer Signature / Date' in text
+            assert 'HR / Witness Signature / Date' in text
+            assert len(reader.pages) > 1
+            assert 'Employee Signature / Date' in reader.pages[-1].extract_text()
+            assert len(reader.pages[-1].images)
             assert all(
                 stringWidth(line, 'Helvetica', 10) <= 512
                 for line in text.splitlines()
                 if 'deduction applies' in line or 'additional loans' in line
             )
+        with monkeypatch.context() as missing_qr:
+            missing_qr.setattr(hris, 'qrcode', None)
+            failed_issue = client.post('/hr-documents', data={
+                'action': 'issue', 'document_id': str(document_id),
+            }, follow_redirects=True)
+            assert b'verified loan agreement PDF could not be generated' in failed_issue.data
+            with app.app_context():
+                assert db.session.get(HRDocument, document_id).status == 'Draft'
+            assert not messages
         assert client.post('/hr-documents', data={
             'action': 'issue', 'document_id': str(document_id),
         }).status_code == 302
         assert messages
+        emailed_pdf = messages[0][0][1]
+        emailed_reader = PdfReader(BytesIO(emailed_pdf))
         emailed = '\n'.join(
             page.extract_text() or ''
-            for page in PdfReader(BytesIO(messages[0][0][1])).pages
+            for page in emailed_reader.pages
         )
         assert 'including additional loans.' in emailed.replace('\n', ' ')
+        assert 'Status: Issued' in emailed
+        assert 'Employee Signature / Date' in emailed
+        assert 'Authorized Employer Signature / Date' in emailed
+        assert 'HR / Witness Signature / Date' in emailed
+        assert any(len(page.images) for page in emailed_reader.pages)
+        assert client.get(f'/hr-documents/{document_id}/attachment').data == emailed_pdf
         with app.app_context():
             saved = db.session.get(HRDocument, document_id)
             assert saved.status == 'Issued'
-            assert saved.body == body
+            assert saved.body == body.strip()
             assert saved.draft_edited
+            assert saved.attachment_sha256 == hashlib.sha256(emailed_pdf).hexdigest()
         assert client.post('/hr-documents', data={
             'action': 'edit_draft', 'document_id': str(document_id),
             'csrf_token': csrf, 'subject': 'Changed after issue', 'body': 'Changed',
@@ -557,9 +583,19 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
 
 def test_draft_with_uploaded_pdf_requires_matching_replacement(monkeypatch, tmp_path):
     monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    messages = []
+    monkeypatch.setattr(
+        hris, 'send_notification_email',
+        lambda recipients, subject, body, attachments=None, **kwargs: (
+            messages.append(attachments) or True
+        ),
+    )
     with app.app_context():
         admin = Employee(first_name='Upload', last_name='Admin', role='admin')
-        staff = Employee(first_name='Upload', last_name='Staff', role='staff')
+        staff = Employee(
+            first_name='Upload', last_name='Staff', role='staff',
+            email='upload.staff@example.com',
+        )
         db.session.add_all([admin, staff])
         db.session.flush()
         filename, old_path = hris.store_hr_pdf(staff.id, b'%PDF-original')
@@ -608,6 +644,10 @@ def test_draft_with_uploaded_pdf_requires_matching_replacement(monkeypatch, tmp_
         assert admin_client.get(
             f'/hr-documents/{document_id}/attachment'
         ).data == b'%PDF-replacement'
+        assert admin_client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': str(document_id),
+        }).status_code == 302
+        assert messages[0][0][1] == b'%PDF-replacement'
     finally:
         with app.app_context():
             db.session.rollback()
