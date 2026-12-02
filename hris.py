@@ -7884,7 +7884,7 @@ def hr_document_footer_note(document_type):
     return None
 
 
-def hr_document_pdf(document):
+def hr_document_pdf(document, body_override=None):
     employee = document.employee
     prepared_by = document.creator.full_name() if document.creator else 'Admin / HR'
     try:
@@ -7928,7 +7928,8 @@ def hr_document_pdf(document):
     y = 640
     text_object = pdf.beginText(50, y)
     text_object.setFont('Helvetica', 10)
-    for paragraph in (document.body or '').splitlines():
+    body = document.body if body_override is None else body_override
+    for paragraph in (body or '').splitlines():
         for start in range(0, max(len(paragraph), 1), 92):
             text_object.textLine(paragraph[start:start + 92])
             y -= 13
@@ -8249,20 +8250,54 @@ def hr_documents():
             ):
                 return 'A liability agreement needs an uploaded PDF, a required employee signature, and the matching liability record.', 409
             email_attachments = None
-            if document.document_type == 'Loan Deduction Agreement':
-                if document.attachment_filename:
+            is_loan_agreement = document.document_type == 'Loan Deduction Agreement'
+            refreshed_agreement = None
+            stored_agreement_path = None
+            if is_loan_agreement:
+                refreshed_agreement = refresh_stale_loan_agreement_draft(document)
+                if refreshed_agreement:
+                    agreement_body, attachment_bytes = refreshed_agreement
+                    try:
+                        stored_filename, stored_agreement_path = store_hr_pdf(
+                            document.employee_id, attachment_bytes,
+                        )
+                    except OSError:
+                        logger.exception(
+                            'Could not save refreshed loan agreement PDF for HR document %s.',
+                            document.id,
+                        )
+                        flash('The refreshed loan agreement PDF could not be saved, so it was not issued.', 'danger')
+                        return redirect(url_for('hr_documents'))
+                    document.body = agreement_body
+                    document.attachment_filename = stored_filename
+                    document.attachment_sha256 = hashlib.sha256(
+                        attachment_bytes
+                    ).hexdigest()
+                    document.attachment_original_name = (
+                        document.attachment_original_name
+                        or f'Loan_Agreement_LOAN-{document.id:06d}.pdf'
+                    )
+                    attachment_name = document.attachment_original_name
+                elif document.attachment_filename:
                     attachment_path = os.path.join(
                         app.config['HR_DOCUMENTS_FOLDER'],
                         str(document.employee_id),
                         document.attachment_filename,
                     )
-                    try:
-                        with open(attachment_path, 'rb') as attachment_file:
-                            attachment_bytes = attachment_file.read()
-                    except OSError:
-                        logger.exception('Could not read loan agreement PDF for HR document %s.', document.id)
-                        flash('The loan agreement PDF could not be opened, so it was not issued.', 'danger')
-                        return redirect(url_for('hr_documents'))
+                    if os.path.isfile(attachment_path):
+                        try:
+                            with open(attachment_path, 'rb') as attachment_file:
+                                attachment_bytes = attachment_file.read()
+                        except OSError:
+                            logger.exception('Could not read loan agreement PDF for HR document %s.', document.id)
+                            flash('The loan agreement PDF could not be opened, so it was not issued.', 'danger')
+                            return redirect(url_for('hr_documents'))
+                    else:
+                        logger.warning(
+                            'Loan agreement PDF is missing for HR document %s; issuing the saved document body.',
+                            document.id,
+                        )
+                        attachment_bytes = hr_document_pdf(document).getvalue()
                     attachment_name = document.attachment_original_name or f'Loan_Agreement_HRD-{document.id:06d}.pdf'
                 else:
                     attachment_bytes = hr_document_pdf(document).getvalue()
@@ -8271,7 +8306,23 @@ def hr_documents():
             document.status = 'Issued'
             document.issued_at = datetime.utcnow()
             document.updated_at = datetime.utcnow()
-            db.session.commit()
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                if (
+                    is_loan_agreement
+                    and refreshed_agreement
+                    and stored_agreement_path
+                    and os.path.exists(stored_agreement_path)
+                ):
+                    try:
+                        os.remove(stored_agreement_path)
+                    except OSError:
+                        logger.exception('Could not remove an incomplete refreshed loan agreement PDF.')
+                logger.exception('Could not issue HR document %s.', document.id)
+                flash('The HR document could not be issued. Please try again.', 'danger')
+                return redirect(url_for('hr_documents'))
             if document.employee.email:
                 if document.document_type == 'Loan Deduction Agreement':
                     sent = send_notification_email(
@@ -8427,6 +8478,18 @@ def download_hr_document(document_id):
         abort(404)
     if document.status == 'Draft' and not is_admin:
         abort(404)
+    refreshed_agreement = refresh_stale_loan_agreement_draft(document)
+    if refreshed_agreement:
+        agreement_body, _ = refreshed_agreement
+        download_name = secure_filename(
+            document.attachment_original_name or f'HR_Document_{document.id}.pdf'
+        ) or f'HR_Document_{document.id}.pdf'
+        return send_file(
+            hr_document_pdf(document, agreement_body),
+            as_attachment=True,
+            download_name=download_name,
+            mimetype='application/pdf',
+        )
     download_name = secure_filename(f'HR_Document_{document.id}_{document.document_type}.pdf') or f'HR_Document_{document.id}.pdf'
     return send_file(hr_document_pdf(document), as_attachment=True, download_name=download_name, mimetype='application/pdf')
 
@@ -8442,6 +8505,15 @@ def view_hr_document_attachment(document_id):
         abort(404)
     if not document.attachment_filename or (document.status == 'Draft' and not is_admin):
         abort(404)
+    refreshed_agreement = refresh_stale_loan_agreement_draft(document)
+    if refreshed_agreement:
+        agreement_body, _ = refreshed_agreement
+        return send_file(
+            hr_document_pdf(document, agreement_body),
+            mimetype='application/pdf',
+            as_attachment=False,
+            download_name=document.attachment_original_name or 'Loan_Agreement.pdf',
+        )
     attachment_path = os.path.join(
         app.config['HR_DOCUMENTS_FOLDER'], str(document.employee_id), document.attachment_filename,
     )
@@ -13489,6 +13561,36 @@ def loan_agreement_pdf_bytes(loan, deduction_per_cutoff, previous_outstanding=No
             story.append(Spacer(1, 10))
     pdf.build(story)
     return buffer.getvalue()
+
+
+def refresh_stale_loan_agreement_draft(document):
+    if (
+        document.document_type != 'Loan Deduction Agreement'
+        or document.status != 'Draft'
+        or document.archived_at is not None
+        or 'total outstanding loan balance' in (document.body or '').lower()
+    ):
+        return None
+    reference = document.related_reference or ''
+    if not reference.startswith('LOAN-'):
+        return None
+    try:
+        loan_id = int(reference[5:])
+    except ValueError:
+        return None
+    loan = Loan.query.filter_by(
+        id=loan_id,
+        employee_id=document.employee_id,
+        status='Approved',
+        balance_applied=True,
+    ).first()
+    if loan is None:
+        return None
+    deduction_per_cutoff = float(loan.deduction_per_cutoff)
+    return (
+        loan_agreement_body(loan, deduction_per_cutoff),
+        loan_agreement_pdf_bytes(loan, deduction_per_cutoff),
+    )
 
 
 def create_loan_agreement_draft(loan, administrator, previous_outstanding):
