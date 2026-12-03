@@ -66,6 +66,88 @@ def authenticated_client(employee_id):
     return client
 
 
+def test_loan_dashboard_groups_outstanding_and_hides_archived_accounts():
+    with app.app_context():
+        admin = Employee(first_name='Group', last_name='Admin', role='admin')
+        trece = Employee(first_name='Trece', last_name='Borrower', role='staff',
+                         company='Trece', loan_balance=1500)
+        auto = Employee(first_name='Auto', last_name='Borrower', role='staff',
+                        company='Auto Expert', loan_balance=900)
+        no_loan = Employee(first_name='No', last_name='Balance', role='staff', company='Trece-Uno')
+        db.session.add_all([admin, trece, auto, no_loan])
+        db.session.flush()
+        active_loan = Loan(employee_id=trece.id, amount=2000, reason='Test',
+                           date_needed=date(2026, 11, 1), status='Approved', balance_applied=True)
+        pending_loan = Loan(employee_id=trece.id, amount=300, reason='Pending archive test',
+                            date_needed=date(2026, 11, 1), status='Pending')
+        draft = HRDocument(
+            employee_id=trece.id, created_by=admin.id, document_type='Memo',
+            subject='Archived draft test', body='Draft', status='Draft',
+        )
+        db.session.add_all([
+            active_loan, pending_loan, draft,
+            Payroll(employee_id=trece.id, cutoff_start=date(2026, 11, 7),
+                    cutoff_end=date(2026, 11, 13), loan=500, loan_deduction_applied=True),
+        ])
+        db.session.commit()
+        admin_id, trece_id, auto_id, no_loan_id, pending_id, draft_id = (
+            admin.id, trece.id, auto.id, no_loan.id, pending_loan.id, draft.id,
+        )
+    client = authenticated_client(admin_id)
+    with client.session_transaction() as session:
+        session['employee_archive_csrf'] = 'archive-test'
+    try:
+        page = client.get('/loan')
+        assert page.status_code == 200
+        summary = page.get_data(as_text=True).split('Outstanding Loans by Company', 1)[1].split('Search Employee', 1)[0]
+        trece_group = summary.split('<h3>Trece-Uno</h3>', 1)[1].split('</table>', 1)[0]
+        auto_group = summary.split('<h3>Auto Expert</h3>', 1)[1].split('</table>', 1)[0]
+        assert 'Trece Borrower' in trece_group and '1,500.00' in trece_group and '500.00' in trece_group
+        assert 'Auto Borrower' in auto_group and '900.00' in auto_group
+        assert 'No Balance' not in summary
+
+        assert client.post(f'/admin/delete_employee/{trece_id}', data={'csrf_token': 'archive-test'}).status_code == 302
+        archive = client.get('/dashboard_admin')
+        assert b'Archived accounts' in archive.data and b'Trece Borrower' in archive.data
+        assert b'Loan requests: 0 pending' in archive.data
+        for path in ('/loan', '/payroll-loan-review', '/admin/employee_201',
+                     '/evaluation_dashboard', '/hr-documents', '/employee-liabilities'):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert b'Trece Borrower' not in response.data
+        coworker = authenticated_client(no_loan_id)
+        for path in ('/incident_report', '/peer_evaluation'):
+            response = coworker.get(path)
+            assert response.status_code == 200
+            assert b'Trece Borrower' not in response.data
+        assert client.post('/admin/loans/opening-balance', data={
+            'employee_id': str(trece_id), 'amount': '500', 'effective_date': '2026-11-01',
+        }).status_code == 404
+        assert client.post('/employee-liabilities', data={
+            'employee_id': str(trece_id), 'description': 'Test',
+        }).status_code == 404
+        assert client.post(f'/approve_loan/{pending_id}').status_code == 302
+        assert client.post('/hr-documents', data={'action': 'issue', 'document_id': draft_id}).status_code == 302
+        assert client.post(f'/loan/balance/{trece_id}', data={'balance': '0', 'previous_balance': '1500'}).status_code == 302
+        with app.app_context():
+            assert db.session.get(Loan, pending_id).status == 'Pending'
+            assert db.session.get(HRDocument, draft_id).status == 'Draft'
+            assert db.session.get(Employee, trece_id).loan_balance == 1500
+            assert Payroll.query.filter_by(employee_id=trece_id, loan=500).count() == 1
+        assert client.post(f'/admin/restore_employee/{trece_id}', data={'csrf_token': 'archive-test'}).status_code == 302
+        assert b'Trece Borrower' in client.get('/loan').data
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            ids = [admin_id, trece_id, auto_id, no_loan_id]
+            HRDocument.query.filter(HRDocument.employee_id.in_(ids)).delete(synchronize_session=False)
+            Loan.query.filter(Loan.employee_id.in_(ids)).delete(synchronize_session=False)
+            Payroll.query.filter(Payroll.employee_id.in_(ids)).delete(synchronize_session=False)
+            AuditLog.query.filter(AuditLog.employee_id.in_(ids)).delete(synchronize_session=False)
+            Employee.query.filter(Employee.id.in_(ids)).delete(synchronize_session=False)
+            db.session.commit()
+
+
 def test_payroll_shared_reviewer_can_approve_skip_for_one_cutoff(loan_account):
     admin_id, staff_id, _ = loan_account
     cutoff_start = date(2026, 10, 10)

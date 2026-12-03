@@ -1,11 +1,11 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from hris import app, auto_finalize_ready_payroll, build_company_payroll_summary
-from models import Attendance, AuditLog, Employee, PasswordResetToken, Payroll, db
+from models import Attendance, AuditLog, Employee, LeaveRequest, OTApplication, PasswordResetToken, Payroll, db
 
 
 @pytest.fixture
@@ -154,6 +154,73 @@ def test_archived_employee_history_is_visible_but_cannot_be_marked_paid(accounts
         finalize.assert_not_called()
     with app.app_context():
         assert not Payroll.query.filter_by(employee_id=accounts["staff"]).one().is_paid
+
+
+def test_archived_leave_history_remains_but_pending_cannot_be_reviewed(accounts):
+    with app.app_context():
+        pending = LeaveRequest(
+            employee_id=accounts['staff'], leave_type='Vacation', days=1,
+            start_date=date(2026, 11, 25), end_date=date(2026, 11, 25),
+            status='Pending', reason='Pending archived leave',
+        )
+        approved = LeaveRequest(
+            employee_id=accounts['staff'], leave_type='Vacation', days=1,
+            start_date=date(2026, 11, 20), end_date=date(2026, 11, 20),
+            status='Approved', reason='Historical archived leave',
+        )
+        employee = db.session.get(Employee, accounts['staff'])
+        employee.is_archived = True
+        employee.archived_at = datetime(2026, 12, 1)
+        db.session.add_all([pending, approved])
+        db.session.commit()
+        pending_id = pending.id
+    client = app.test_client()
+    signed_in(client, accounts['admin'])
+    try:
+        page = client.get('/leave')
+        assert page.status_code == 200
+        assert b'Pending archived leave' not in page.data
+        assert b'Historical archived leave' in page.data
+        assert client.get(f'/approve_leave/{pending_id}').status_code == 302
+        assert client.post(f'/reject_leave/{pending_id}', data={'reason': 'test'}).status_code == 302
+        with app.app_context():
+            assert db.session.get(LeaveRequest, pending_id).status == 'Pending'
+    finally:
+        with app.app_context():
+            LeaveRequest.query.filter_by(employee_id=accounts['staff']).delete()
+            db.session.commit()
+
+
+def test_archived_pending_overtime_is_not_reviewable(accounts):
+    with app.app_context():
+        employee = db.session.get(Employee, accounts['staff'])
+        employee.is_archived = True
+        employee.archived_at = datetime(2026, 12, 1)
+        application = OTApplication(
+            employee_id=employee.id, ot_date=date(2026, 11, 27),
+            start_time=time(17, 1), end_time=time(19), reason='Archived pending OT',
+            status='Pending',
+        )
+        db.session.add(application)
+        db.session.commit()
+        application_id = application.id
+    client = app.test_client()
+    signed_in(client, accounts['admin'])
+    try:
+        page = client.get('/holiday_overtime?cutoff_start=2026-11-21')
+        assert page.status_code == 200
+        assert b'Archived pending OT' not in page.data
+        assert client.post(f'/admin/ot_applications/{application_id}/approve').status_code == 302
+        assert client.post('/admin/ot_applications/bulk', data={
+            'action': 'approve', 'cutoff_start': '2026-11-21',
+            'application_ids': str(application_id),
+        }).status_code == 302
+        with app.app_context():
+            assert db.session.get(OTApplication, application_id).status == 'Pending'
+    finally:
+        with app.app_context():
+            OTApplication.query.filter_by(employee_id=accounts['staff']).delete()
+            db.session.commit()
 
 
 def test_pending_archived_accounts_require_approval_after_restore(accounts):

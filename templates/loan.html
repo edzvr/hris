@@ -45,6 +45,32 @@
 
     {% if current_user.role.lower() == 'admin' %}
     <section class="no-print">
+        <h2>Outstanding Loans by Company</h2>
+        <p>Employees with a remaining balance. Payroll deductions include finalized deductions recorded in HRIS; deductions before HRIS are not included.</p>
+        {% for company, accounts in loan_company_groups|dictsort %}
+        <div class="loan-company-group" data-company="{{ company }}">
+            <h3>{{ company }}</h3>
+            <div class="record-scroll">
+                <table>
+                    <thead><tr><th>Employee</th><th>Outstanding Loan</th><th>Total Payroll Deducted</th></tr></thead>
+                    <tbody>
+                    {% for item in accounts %}
+                    <tr data-loan-summary-name="{{ item.employee.full_name()|lower }}">
+                        <td><a href="#loan-account-{{ item.employee.id }}">{{ item.employee.full_name() }}</a></td>
+                        <td>₱{{ item.outstanding|currency }}</td>
+                        <td>₱{{ item.total_deducted|currency }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% else %}
+        <p>No active employees have an outstanding loan.</p>
+        {% endfor %}
+        <p><a href="{{ url_for('dashboard_admin') }}#archived-accounts">View archived employee accounts</a></p>
+    </section>
+    <section class="no-print">
         <label for="loan-employee-search"><strong>Search Employee</strong></label>
         <input id="loan-employee-search" type="search" list="loan-employee-names" placeholder="Type employee name" autocomplete="off">
         <datalist id="loan-employee-names">
@@ -181,7 +207,9 @@
     <div class="employee-records">
     {% for item in employee_accounts %}
     {% set employee = item.employee if current_user.role.lower() == 'admin' else current_user %}
-    <article class="employee-record" data-employee="{{ employee.id }}" data-company="{{ 'Trece-Uno' if employee.company and employee.company.lower().startswith('trece') else 'Auto Expert' }}" data-employee-name="{{ employee.full_name()|lower }}">
+    {% set raw_company = (employee.company or '')|trim %}
+    {% set company_key = 'Trece-Uno' if raw_company[:5]|lower == 'trece' else ('Auto Expert' if raw_company|lower in ['auto expert', 'auto-expert', 'autoxpert', 'autoexpert'] else (raw_company or 'Unassigned')) %}
+    <article id="loan-account-{{ employee.id }}" class="employee-record" data-employee="{{ employee.id }}" data-company="{{ company_key }}" data-employee-name="{{ employee.full_name()|lower }}">
         <header><div><h3>{{ employee.full_name() }}</h3><p class="employee-company">{{ employee.company or 'N/A' }}</p></div></header>
         <dl class="record-metrics">
             <div><dt>Current Outstanding</dt><dd>₱{{ item.outstanding|currency }}</dd></div>
@@ -361,6 +389,15 @@
             document.querySelectorAll('article[data-employee-name]').forEach(function (row) {
                 row.hidden = (term !== '' && row.dataset.employeeName.indexOf(term) === -1)
                     || (['Auto Expert', 'Trece-Uno'].includes(company) && row.dataset.company !== company);
+            });
+            document.querySelectorAll('.loan-company-group').forEach(function (group) {
+                var matching = false;
+                group.querySelectorAll('[data-loan-summary-name]').forEach(function (row) {
+                    row.hidden = term !== '' && row.dataset.loanSummaryName.indexOf(term) === -1;
+                    if (!row.hidden) { matching = true; }
+                });
+                group.hidden = !matching
+                    || (['Auto Expert', 'Trece-Uno'].includes(company) && group.dataset.company !== company);
             });
         }
         search.addEventListener('input', applyFilter);

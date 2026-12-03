@@ -97,6 +97,7 @@
             {% if current_user.role.lower() == 'admin' and not print_mode %}
             <td>{{ leave.employee.sil_credits }}</td>
             <td>
+                {% if not leave.employee.is_archived and not leave.employee.registration_pending %}
                 <div class="admin-action-cell">
                     <a href="{{ url_for('approve_leave', id=leave.id) }}" class="btn">Approve</a>
                     <form action="{{ url_for('reject_leave', id=leave.id) }}" method="POST" class="decline-form">
@@ -104,6 +105,7 @@
                         <button type="submit" class="btn btn-danger">Decline</button>
                     </form>
                 </div>
+                {% else %}Archived{% endif %}
             </td>
             {% endif %}
         </tr>

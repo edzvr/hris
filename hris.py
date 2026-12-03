@@ -238,7 +238,10 @@ def send_notification_email(recipients, subject, body, attachments=None, *, html
 
 def notify_admins(subject, body):
     admin_emails = [
-        employee.email for employee in Employee.query.filter(Employee.role.ilike('%admin%')).all()
+        employee.email for employee in Employee.query.filter(
+            Employee.role.ilike('%admin%'), Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False),
+        ).all()
     ]
     return send_notification_email(admin_emails, subject, body)
 
@@ -3555,7 +3558,9 @@ def profile_resume(user_id):
 
 
 def admin_staff_choices():
-    return Employee.query.order_by(
+    return Employee.query.filter(
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+    ).order_by(
         Employee.company, Employee.first_name, Employee.last_name
     ).all()
 
@@ -3836,7 +3841,9 @@ def employee_liabilities():
         try:
             if action == 'create':
                 employee_id = request.form.get('employee_id', type=int)
-                employee = Employee.query.get_or_404(employee_id)
+                employee = Employee.query.filter_by(
+                    id=employee_id, is_archived=False, registration_pending=False,
+                ).first_or_404()
                 total_amount = max(float(request.form.get('total_amount') or 0), 0.0)
                 amount_deducted = max(float(request.form.get('amount_deducted') or 0), 0.0)
                 if total_amount > 0 and amount_deducted > total_amount:
@@ -3892,7 +3899,10 @@ def employee_liabilities():
 
     if is_admin:
         liabilities = EmployeeLiability.query.order_by(EmployeeLiability.created_at.desc()).all()
-        employees = Employee.query.filter(Employee.role.ilike('%staff%')).order_by(Employee.last_name, Employee.first_name).all()
+        employees = Employee.query.filter(
+            Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False),
+        ).order_by(Employee.last_name, Employee.first_name).all()
     else:
         liabilities = EmployeeLiability.query.filter_by(employee_id=current_user.id).order_by(EmployeeLiability.created_at.desc()).all()
         employees = []
@@ -4559,7 +4569,10 @@ def admin_cutoff_overview(cutoff_start, employee_ids=None, today=None):
     """Read cutoff activity without calculating or changing saved payroll."""
     today = today or datetime.now(ZoneInfo('Asia/Manila')).date()
     cutoff_end = cutoff_start + timedelta(days=6)
-    employees = Employee.query.filter(Employee.role.ilike('%staff%'))
+    employees = Employee.query.filter(
+        Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
+    )
     if employee_ids is not None:
         employees = employees.filter(Employee.id.in_(employee_ids))
     employees = employees.order_by(Employee.company, Employee.last_name, Employee.first_name).all()
@@ -4754,6 +4767,9 @@ def dashboard_summary(employee=None, employee_ids=None):
         evaluation_query = evaluation_query.filter_by(employee_id=employee.id)
     else:
         attendance_query = attendance_query.join(Employee).filter(Employee.role.ilike('%staff%'))
+        loan_query = loan_query.join(Employee).filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        )
     if employee_ids is not None:
         attendance_query = attendance_query.filter(Attendance.employee_id.in_(employee_ids))
         payroll_query = payroll_query.filter(Payroll.employee_id.in_(employee_ids))
@@ -4786,10 +4802,12 @@ def dashboard_summary(employee=None, employee_ids=None):
         'net_pay': sum(float(row.net_pay or 0) for row in cutoff_records if row.is_paid),
         'pending_leaves': leave_query.filter_by(status='Pending').count(),
         'approved_leaves': leave_query.filter_by(status='Approved').count(),
-        'pending_loans': loan_query.filter_by(status='Pending').count(),
+        'pending_loans': loan_query.filter(Loan.status == 'Pending').count(),
         'loan_balance': float(employee.loan_balance or 0) if employee else sum(
             float(row.loan_balance or 0) for row in Employee.query.filter(
                 Employee.role.ilike('%staff%'),
+                Employee.is_archived.is_(False),
+                Employee.registration_pending.is_(False),
                 Employee.id.in_(employee_ids) if employee_ids is not None else db.true(),
             ).all()
         ),
@@ -5060,7 +5078,7 @@ def dashboard_admin():
         return redirect(url_for('dashboard_admin', company=selected_company))
 
     def scoped(query, model):
-        return query.filter(model.employee_id.in_(employee_ids)) if employee_ids is not None else query
+        return query.filter(model.employee_id.in_(company_employees.with_entities(Employee.id)))
 
     calendar_month = datetime.now(ZoneInfo('Asia/Manila')).date().replace(day=1)
     if request.args.get('calendar_month'):
@@ -5550,6 +5568,8 @@ def submit_incident():
     coworkers = Employee.query.filter(
         Employee.id != current_user.id,
         Employee.role.ilike('%staff%'),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.first_name.isnot(None),
         Employee.first_name != '',
         Employee.last_name.isnot(None),
@@ -5835,6 +5855,8 @@ def peer_evaluation():
     employees = Employee.query.filter(
         Employee.id != current_user.id,
         Employee.role.ilike('%staff%'),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.first_name.isnot(None),
         Employee.first_name != '',
         Employee.last_name.isnot(None),
@@ -5845,7 +5867,7 @@ def peer_evaluation():
 
     if request.method == 'POST':
         target_id = request.form.get('employee_id', type=int)
-        target = Employee.query.filter(Employee.id == target_id, Employee.id != current_user.id).first()
+        target = next((employee for employee in employees if employee.id == target_id), None)
         if not target:
             flash("❌ Please choose a valid coworker.", "danger")
             return redirect(url_for('peer_evaluation'))
@@ -6384,6 +6406,8 @@ def payroll_loan_review():
 
     employee_query = Employee.query.filter(
         ~Employee.role.ilike('%admin%'),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.payroll_attendance_exempt.is_(False),
         Employee.first_name.isnot(None),
         Employee.first_name != '',
@@ -8384,6 +8408,9 @@ def hr_documents():
                 return 'Archived documents must be restored before updating.', 409
             if document.status != 'Draft':
                 return 'Only draft documents can be issued.', 409
+            if document.employee.is_archived or document.employee.registration_pending:
+                flash('This employee is not active. Restore the account before issuing the document.', 'warning')
+                return redirect(url_for('hr_documents'))
             if document.document_type == 'Liability Agreement' and (
                 not document.signature_required
                 or not document.attachment_filename
@@ -8517,7 +8544,10 @@ def hr_documents():
             return redirect(url_for('hr_documents'))
         if not is_admin:
             return 'Access denied', 403
-        employee = Employee.query.get_or_404(request.form.get('employee_id', type=int))
+        employee = Employee.query.filter_by(
+            id=request.form.get('employee_id', type=int),
+            is_archived=False, registration_pending=False,
+        ).first_or_404()
         document_type = request.form.get('document_type') or 'Memo'
         if document_type not in HR_DOCUMENT_TYPES:
             abort(400)
@@ -8595,16 +8625,28 @@ def hr_documents():
         flash('HR document saved.', 'success')
         return redirect(url_for('hr_documents'))
     if is_admin:
-        documents = HRDocument.query.filter(
+        documents = HRDocument.query.join(
+            Employee, HRDocument.employee_id == Employee.id,
+        ).filter(
             HRDocument.archived_at.is_(None),
+            db.or_(
+                HRDocument.status != 'Draft',
+                db.and_(Employee.is_archived.is_(False), Employee.registration_pending.is_(False)),
+            ),
         ).order_by(HRDocument.created_at.desc()).all()
         archived_documents = HRDocument.query.filter(
             HRDocument.archived_at.isnot(None),
         ).order_by(HRDocument.created_at.desc()).all()
-        employees = Employee.query.filter(Employee.first_name.isnot(None), Employee.last_name.isnot(None)).order_by(Employee.last_name, Employee.first_name).all()
+        employees = Employee.query.filter(
+            Employee.first_name.isnot(None), Employee.last_name.isnot(None),
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        ).order_by(Employee.last_name, Employee.first_name).all()
         liabilities = [
-            liability for liability in EmployeeLiability.query.filter(
+            liability for liability in EmployeeLiability.query.join(
+                Employee, EmployeeLiability.employee_id == Employee.id,
+            ).filter(
                 EmployeeLiability.status.in_(['Open', 'Active', 'Partially Recovered']),
+                Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
             ).order_by(EmployeeLiability.created_at.desc()).all()
             if liability.balance_is_open or liability.remaining_balance > 0
         ]
@@ -9230,6 +9272,11 @@ def decide_ot_application(application_id, action):
     application = OTApplication.query.get_or_404(application_id)
     lock_attendance_employee(application.employee_id)
     db.session.refresh(application)
+    employee = db.session.get(Employee, application.employee_id)
+    db.session.refresh(employee)
+    if employee.is_archived or employee.registration_pending:
+        flash('This employee is not active. Restore the account before reviewing overtime.', 'warning')
+        return redirect(url_for('holiday_ot_dashboard'))
     if str(application.status or '').strip().lower() != 'pending':
         abort(409, 'This OT application has already been decided.')
     application.status = 'Approved' if action == 'approve' else 'Rejected'
@@ -9356,7 +9403,12 @@ def decide_ot_applications_bulk():
     pending_applications = []
     for application in in_scope_applications:
         db.session.refresh(application)
-        if str(application.status or '').strip().lower() == 'pending':
+        employee = db.session.get(Employee, application.employee_id)
+        db.session.refresh(employee)
+        if (
+            not employee.is_archived and not employee.registration_pending
+            and str(application.status or '').strip().lower() == 'pending'
+        ):
             pending_applications.append(application)
         else:
             skipped_count += 1
@@ -12715,6 +12767,11 @@ def holiday_ot_dashboard():
         OTApplication.ot_date >= cutoff_start,
         OTApplication.ot_date < cutoff_end,
     ).order_by(OTApplication.ot_date.desc()).all()
+    applications = [
+        application for application in applications
+        if str(application.status or 'Pending').strip().lower() != 'pending'
+        or (not application.employee.is_archived and not application.employee.registration_pending)
+    ]
 
     # --- Optional filter by status ---
     filter_status = request.args.get("status")
@@ -12895,7 +12952,9 @@ def holiday_ot_dashboard():
         return Response(generate(), mimetype="text/csv",
                         headers={"Content-Disposition":"attachment;filename=holiday_overtime.csv"})
 
-    employee_choices = Employee.query
+    employee_choices = Employee.query.filter(
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+    )
     if company:
         employee_choices = employee_choices.filter(
             Employee.company.ilike('%Trece%' if company == 'Trece-Uno' else '%Auto Expert%')
@@ -12994,6 +13053,9 @@ def leave():
     if leave_id and action and current_user.role.lower() == 'admin':
         leave = LeaveRequest.query.get_or_404(int(leave_id))
         emp = Employee.query.get_or_404(leave.employee_id)
+        if emp.is_archived or emp.registration_pending:
+            flash('This employee is not active. Restore the account before reviewing leave.', 'warning')
+            return redirect(url_for('leave'))
 
         if action == "approve":
             if leave.leave_type == "SIL" and not emp.sil_eligible:
@@ -13029,14 +13091,19 @@ def leave():
     # --- Automatic SIL reset every January 1 ---
     today = date.today()
     if today.month == 1 and today.day == 1:
-        for emp in Employee.query.all():
+        for emp in Employee.query.filter_by(is_archived=False, registration_pending=False).all():
             emp.sil_credits = 5
         db.session.commit()
         flash("🔄 SIL credits reset to 5 days for all employees.", "info")
 
     # --- Query leaves + histories ---
     if current_user.role.lower() == 'admin':
-        leaves = LeaveRequest.query.order_by(LeaveRequest.date_filed.desc()).all()
+        leaves = LeaveRequest.query.join(Employee).filter(
+            db.or_(
+                LeaveRequest.status != 'Pending',
+                db.and_(Employee.is_archived.is_(False), Employee.registration_pending.is_(False)),
+            ),
+        ).order_by(LeaveRequest.date_filed.desc()).all()
         histories = LeaveHistory.query.order_by(LeaveHistory.cutoff_start.desc()).all()
     else:
         leaves = LeaveRequest.query.filter_by(employee_id=current_user.id)\
@@ -13047,6 +13114,11 @@ def leave():
     # --- Summary counts ---
     approved = LeaveRequest.query.filter_by(status="Approved").count()
     pending = LeaveRequest.query.filter_by(status="Pending").count()
+    if current_user.role.lower() == 'admin':
+        pending = LeaveRequest.query.join(Employee).filter(
+            LeaveRequest.status == 'Pending',
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        ).count()
     rejected = LeaveRequest.query.filter_by(status="Rejected").count()
     lwop = LeaveRequest.query.filter_by(leave_type="LWOP").count()
 
@@ -13125,6 +13197,9 @@ def approve_leave(id):
         return redirect(url_for('leave'))
     leave = LeaveRequest.query.get_or_404(id)
     emp = Employee.query.get_or_404(leave.employee_id)
+    if emp.is_archived or emp.registration_pending:
+        flash('This employee is not active. Restore the account before reviewing leave.', 'warning')
+        return redirect(url_for('leave'))
 
     if leave.leave_type == "SIL" and not emp.sil_eligible:
         flash("❌ Employee is not yet eligible for Service Incentive Leave.", "danger")
@@ -13158,6 +13233,9 @@ def reject_leave(id):
     reason = request.form.get('reason')
     leave = LeaveRequest.query.get_or_404(id)
     emp = Employee.query.get_or_404(leave.employee_id)
+    if emp.is_archived or emp.registration_pending:
+        flash('This employee is not active. Restore the account before reviewing leave.', 'warning')
+        return redirect(url_for('leave'))
     leave.status = "Rejected"
     leave.remarks = reason
     leave.decision_date = datetime.utcnow()
@@ -13260,6 +13338,9 @@ def review_loan_request(loan_id, decision):
         flash('This loan has an invalid amount. Correct the record before review.', 'danger')
         return redirect(url_for('loan'))
     employee = db.session.get(Employee, loan_record.employee_id, with_for_update=True)
+    if employee.is_archived or employee.registration_pending:
+        flash('This employee is not active. Restore the account before reviewing the loan.', 'warning')
+        return redirect(url_for('loan'))
     if decision == 'Approved' and float(employee.loan_balance or 0) > 0 and (
         float(loan_record.deduction_per_cutoff) != float(employee.loan_deduction_per_cutoff or 500)
     ):
@@ -13335,6 +13416,9 @@ def update_loan_balance(employee_id):
     if current_user.role.lower() != 'admin':
         return 'Access denied', 403
     employee = Employee.query.filter_by(id=employee_id).with_for_update().first_or_404()
+    if employee.is_archived or employee.registration_pending:
+        flash('This employee is not active. Restore the account before editing the loan.', 'warning')
+        return redirect(url_for('loan'))
     try:
         balance = float(request.form.get('balance', ''))
         previous_balance = float(request.form.get('previous_balance', ''))
@@ -13369,6 +13453,9 @@ def delete_loan(loan_id):
         return 'Access denied', 403
     loan_record = Loan.query.filter_by(id=loan_id).with_for_update().first_or_404()
     employee = Employee.query.filter_by(id=loan_record.employee_id).with_for_update().first()
+    if employee and (employee.is_archived or employee.registration_pending):
+        flash('This employee is not active. Restore the account before deleting the loan.', 'warning')
+        return redirect(url_for('loan'))
     amount = float(loan_record.amount or 0)
     reference = f'LOAN-{loan_record.id:06d}'
     balance_note = ''
@@ -13409,6 +13496,10 @@ def review_loan_deduction_skip_request(request_id, action):
     skip_request = LoanDeductionSkipRequest.query.get_or_404(request_id)
     lock_attendance_employee(skip_request.employee_id)
     db.session.refresh(skip_request)
+    employee = db.session.get(Employee, skip_request.employee_id)
+    if employee.is_archived or employee.registration_pending:
+        flash('This employee is not active. Restore the account before reviewing the request.', 'warning')
+        return redirect(url_for('payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat()))
     if skip_request.status != 'Pending':
         flash('This skip request was already reviewed.', 'warning')
         return redirect(url_for(
@@ -13600,22 +13691,40 @@ def loan():
             flash("✅ Loan application submitted successfully!", "success")
         return redirect(url_for('loan'))
 
-    loans = Loan.query.order_by(Loan.date_filed.desc()).all() if current_user.role.lower() == 'admin' \
-            else Loan.query.filter_by(employee_id=current_user.id).order_by(Loan.date_filed.desc()).all()
-
-    status_query = Loan.query if current_user.role.lower() == 'admin' else Loan.query.filter_by(employee_id=current_user.id)
-    approved = status_query.filter_by(status="Approved").count()
-    pending = status_query.filter_by(status="Pending").count()
-    rejected = status_query.filter_by(status="Rejected").count()
+    if current_user.role.lower() == 'admin':
+        status_query = Loan.query.join(Employee).filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        )
+    else:
+        status_query = Loan.query.filter_by(employee_id=current_user.id)
+    loans = status_query.order_by(Loan.date_filed.desc()).all()
+    approved = status_query.filter(Loan.status == "Approved").count()
+    pending = status_query.filter(Loan.status == "Pending").count()
+    rejected = status_query.filter(Loan.status == "Rejected").count()
 
     if current_user.role.lower() == 'admin':
-        account_employees = Employee.query.filter(db.or_(
-            Employee.role.ilike('%staff%'),
-            Employee.id.in_(db.session.query(Loan.employee_id)),
-        )).order_by(
+        account_employees = Employee.query.filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+            db.or_(
+                Employee.role.ilike('%staff%'),
+                Employee.id.in_(db.session.query(Loan.employee_id)),
+            ),
+        ).order_by(
             Employee.company, Employee.last_name, Employee.first_name
         ).all()
         loan_accounts = [loan_account_summary(employee) for employee in account_employees]
+        loan_company_groups = {}
+        for item in loan_accounts:
+            if item['outstanding'] <= 0:
+                continue
+            company = (item['employee'].company or '').strip()
+            if company.lower().startswith('trece'):
+                company = 'Trece-Uno'
+            elif company.lower() in {'auto expert', 'auto-expert', 'autoxpert', 'autoexpert'}:
+                company = 'Auto Expert'
+            else:
+                company = company or 'Unassigned'
+            loan_company_groups.setdefault(company, []).append(item)
         deduction_history = [
             {
                 "employee": account["employee"],
@@ -13630,6 +13739,7 @@ def loan():
     else:
         account = loan_account_summary(current_user)
         loan_accounts = []
+        loan_company_groups = {}
         deduction_history = [
             {
                 "employee": current_user,
@@ -13644,6 +13754,12 @@ def loan():
     )
     if current_user.role.lower() != 'admin':
         skip_request_query = skip_request_query.filter_by(employee_id=current_user.id)
+    else:
+        skip_request_query = skip_request_query.join(
+            Employee, LoanDeductionSkipRequest.employee_id == Employee.id,
+        ).filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        )
     deduction_skip_requests = skip_request_query.all()
     current_cutoff_skip_request = next(
         (
@@ -13656,6 +13772,10 @@ def loan():
     loan_trend_query = LoanHistory.query
     if current_user.role.lower() != 'admin':
         loan_trend_query = loan_trend_query.filter_by(employee_id=current_user.id)
+    else:
+        loan_trend_query = loan_trend_query.join(Employee).filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        )
     loan_trend = loan_trend_query.order_by(LoanHistory.cutoff_start.desc()).limit(6).all()
     loan_labels = [f"{r.cutoff_start.strftime('%b %d')} - {r.cutoff_end.strftime('%b %d')}" for r in loan_trend][::-1]
     loan_values = [r.total_amount - r.deductions_applied for r in loan_trend][::-1]
@@ -13671,6 +13791,7 @@ def loan():
                            loan_values=loan_values,
                            account=account,
                            loan_accounts=loan_accounts,
+                           loan_company_groups=loan_company_groups,
                            deduction_history=deduction_history,
                            deduction_skip_requests=deduction_skip_requests,
                            current_cutoff_skip_request=current_cutoff_skip_request,
@@ -13826,6 +13947,9 @@ def create_loan_agreement(loan_id):
         return 'Access denied', 403
 
     loan = Loan.query.get_or_404(loan_id)
+    if loan.employee.is_archived or loan.employee.registration_pending:
+        flash('This employee is not active. Restore the account before creating an agreement.', 'warning')
+        return redirect(url_for('loan'))
     if loan.status != 'Approved':
         flash("Loan must be approved before creating an agreement.", "warning")
         return redirect(url_for('loan'))
@@ -13867,7 +13991,10 @@ def create_loan_agreement(loan_id):
 def add_opening_loan_balance():
     if 'admin' not in current_user.role.lower():
         return 'Access denied', 403
-    employee = Employee.query.get_or_404(request.form.get('employee_id', type=int))
+    employee = Employee.query.filter_by(
+        id=request.form.get('employee_id', type=int),
+        is_archived=False, registration_pending=False,
+    ).first_or_404()
     try:
         amount = float(request.form.get('amount', 0))
         effective_date = datetime.strptime(request.form.get('effective_date', ''), '%Y-%m-%d').date()
@@ -14034,6 +14161,8 @@ def evaluation_dashboard():
     ensure_peer_questions()
     employees = Employee.query.filter(
         Employee.role.ilike('%staff%'),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
         Employee.first_name.isnot(None),
         Employee.first_name != '',
         Employee.last_name.isnot(None),
@@ -14056,6 +14185,9 @@ def evaluation_dashboard():
         if action in {'approve', 'reject'}:
             employee_id = request.form.get('employee_id', type=int)
             evaluator_id = request.form.get('evaluator_id', type=int)
+            if not any(employee.id == employee_id for employee in employees):
+                flash('This employee is not active. Restore the account before reviewing the evaluation.', 'warning')
+                return redirect(url_for('evaluation_dashboard'))
             evaluation_type = request.form.get('evaluation_type')
             if evaluation_type not in {'peer', 'admin'}:
                 flash('❌ Invalid evaluation type.', 'danger')
@@ -14141,7 +14273,8 @@ def evaluation_dashboard():
     pending_evaluations = {}
     for evaluation in Evaluation.query.filter(
         Evaluation.date >= month_start_dt,
-        Evaluation.approval_status == 'Pending'
+        Evaluation.approval_status == 'Pending',
+        Evaluation.employee_id.in_([employee.id for employee in employees]),
     ).order_by(Evaluation.date.desc()).all():
         evaluation_type = 'peer' if evaluation.category.startswith('peer_') else 'admin' if evaluation.category.startswith('admin_') else None
         if evaluation_type is None:
@@ -15453,7 +15586,10 @@ def create_bulletin():
     db.session.commit()
 
     recipient_emails = [
-        employee.email for employee in Employee.query.filter(Employee.email.isnot(None)).all()
+        employee.email for employee in Employee.query.filter(
+            Employee.email.isnot(None), Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False),
+        ).all()
         if employee.email
     ]
     email_sent = False
