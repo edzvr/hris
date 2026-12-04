@@ -24,6 +24,7 @@ from werkzeug.http import dump_options_header, parse_options_header
 from utils.email_delivery import send_brevo_email
 from utils.names import format_person_name, format_suffix_name
 from utils.performance import actual_evaluation_points, evaluation_points, merit_report, unique_attendance
+from utils.job_duties import generate_job_duties, JobDutiesGenerationError
 
 try:
     from dotenv import load_dotenv
@@ -1158,6 +1159,10 @@ def ensure_employee_hr_columns():
     owner_exemption_column_missing = "payroll_attendance_exempt" not in employee_columns
     columns = {
         "job_description": "VARCHAR(150)",
+        "job_duties_draft": "TEXT",
+        "job_duties_draft_title": "VARCHAR(150)",
+        "job_duties_published": "TEXT",
+        "job_duties_published_title": "VARCHAR(150)",
         "employment_status": "VARCHAR(30)",
         "is_archived": "BOOLEAN NOT NULL DEFAULT FALSE",
         "archived_at": "TIMESTAMP",
@@ -3008,7 +3013,10 @@ def manage_job_descriptions():
     if current_user.role.lower() != 'admin':
         abort(403)
 
+    csrf_token = session.setdefault('job_duties_csrf', secrets.token_urlsafe(32))
     if request.method == 'POST':
+        if not secrets.compare_digest(csrf_token.encode(), request.form.get('csrf_token', '').encode()):
+            abort(400)
         name = request.form.get('name', '').strip()
         if not name or len(name) > 150:
             flash('Enter a job description of 1 to 150 characters.', 'danger')
@@ -3024,7 +3032,76 @@ def manage_job_descriptions():
             return redirect(url_for('manage_job_descriptions'))
 
     options = JobDescriptionOption.query.order_by(JobDescriptionOption.name.asc()).all()
-    return render_template('admin_job_descriptions.html', options=options)
+    employees = Employee.query.filter(
+        Employee.role.ilike('%staff%'), Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
+    ).order_by(Employee.company, Employee.last_name, Employee.first_name, Employee.id).all()
+    return render_template('admin_job_descriptions.html', options=options,
+                           employees=employees, csrf_token=csrf_token)
+
+
+@app.route('/admin/job-descriptions/<int:employee_id>/duties', methods=['POST'])
+@login_required
+def manage_employee_duties(employee_id):
+    if current_user.role.lower() != 'admin':
+        abort(403)
+    csrf_token = session.setdefault('job_duties_csrf', secrets.token_urlsafe(32))
+    if not secrets.compare_digest(csrf_token.encode(), request.form.get('csrf_token', '').encode()):
+        abort(400)
+    emp = Employee.query.filter(
+        Employee.id == employee_id, Employee.role.ilike('%staff%'),
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+    ).first_or_404()
+    action = request.form.get('action')
+    if action == 'unpublish':
+        emp.job_duties_published = None
+        emp.job_duties_published_title = None
+        flash('Published duties removed from the staff view.', 'success')
+    elif action in ('save', 'publish'):
+        duties = request.form.get('duties', '').strip()
+        if request.form.get('job_title', '') != (emp.job_description or ''):
+            flash('The job title changed. Reload and review the duties before saving.', 'danger')
+            return redirect(url_for('manage_job_descriptions', _anchor=f'employee-{emp.id}'))
+        if not emp.job_description or not duties or len(duties) > 6000:
+            flash('A job title and duties of 1 to 6000 characters are required.', 'danger')
+            return redirect(url_for('manage_job_descriptions', _anchor=f'employee-{emp.id}'))
+        emp.job_duties_draft = duties
+        emp.job_duties_draft_title = emp.job_description
+        if action == 'publish':
+            emp.job_duties_published = duties
+            emp.job_duties_published_title = emp.job_description
+            flash('Duties published to the staff member.', 'success')
+        else:
+            flash('Draft saved. Staff cannot see this draft.', 'success')
+    else:
+        abort(400)
+    db.session.commit()
+    return redirect(url_for('manage_job_descriptions', _anchor=f'employee-{emp.id}'))
+
+
+@app.route('/admin/job-descriptions/generate-duties', methods=['POST'])
+@login_required
+def generate_employee_duties():
+    if current_user.role.lower() != 'admin':
+        abort(403)
+    csrf_token = session.setdefault('job_duties_csrf', secrets.token_urlsafe(32))
+    if not secrets.compare_digest(csrf_token.encode(), request.form.get('csrf_token', '').encode()):
+        abort(400)
+    title = request.form.get('generic_title', '').strip()
+    if not title or len(title) > 150:
+        return jsonify(error='Enter a generic job title of 1 to 150 characters.'), 400
+    try:
+        duties = generate_job_duties(title, os.environ.get('GEMINI_API_KEY', ''))
+    except JobDutiesGenerationError as error:
+        return jsonify(error=str(error)), 503
+    return jsonify(duties=duties)
+
+
+def published_job_duties(employee):
+    if (employee.job_description and employee.job_duties_published_title
+            and employee.job_description.casefold() == employee.job_duties_published_title.casefold()):
+        return employee.job_duties_published
+    return None
 
 
 def holiday_csrf_token():
@@ -3358,6 +3435,7 @@ def profile(user_id):
         attendance_month=attendance_month,
         profile_monthly_summary=profile_monthly_summary,
         job_descriptions=JobDescriptionOption.query.order_by(JobDescriptionOption.name.asc()).all(),
+        published_duties=published_job_duties(emp),
         employment_statuses=EMPLOYMENT_STATUSES,
         bulletins=Bulletin.query.order_by(Bulletin.created_at.desc()).limit(10).all()
     )
@@ -5417,6 +5495,7 @@ def dashboard_staff():
         attendance_correction_alerts=attendance_correction_alerts,
         thirteenth_month=thirteenth_month,
         thirteenth_month_year=today.year,
+        published_duties=published_job_duties(current_user),
         summary=dashboard_summary(current_user)
     )
 

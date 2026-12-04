@@ -373,6 +373,14 @@
     {% set dashboard_is_admin = false %}
     {% include 'partials/dashboard_summary.html' %}
 
+    {% if published_duties %}
+    <section class="container card dashboard-section" aria-label="My job duties">
+        <h2>My Role and Duties</h2>
+        <p><strong>{{ current_user.job_description }}</strong></p>
+        <p style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ published_duties }}</p>
+    </section>
+    {% endif %}
+
     <nav class="container card dashboard-section staff-shortcuts" aria-label="Staff shortcuts">
         <h2>Shortcuts</h2>
         <div class="dashboard-links">

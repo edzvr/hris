@@ -82,6 +82,9 @@
             <h3 class="section-heading">Employment Information</h3>
             <p><strong>System Role:</strong> {{ emp.role or 'N/A' }}</p>
             <p><strong>Job Description:</strong> {{ emp.job_description or 'N/A' }}</p>
+            {% if published_duties %}
+            <p style="white-space: pre-wrap;"><strong>Job Duties:</strong><br>{{ published_duties }}</p>
+            {% endif %}
             <p><strong>Company:</strong> {{ emp.company or 'N/A' }}</p>
             <p><strong>Date Hired / Date Started:</strong> {{ emp.date_started or 'N/A' }}</p>
             <p><strong>Employment Status:</strong> {{ emp.employment_status or 'N/A' }}</p>

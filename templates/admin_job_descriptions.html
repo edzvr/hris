@@ -5,11 +5,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Manage Job Descriptions</title>
     <style>
-        body { font-family: Arial, sans-serif; margin: 2rem auto; max-width: 760px; padding: 0 1rem; color: #203040; }
+        body { font-family: Arial, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #203040; }
         .card { border: 1px solid #d8e0e8; border-radius: 10px; padding: 1.25rem; margin-bottom: 1rem; }
-        form { display: flex; gap: .75rem; flex-wrap: wrap; }
-        input { flex: 1; min-width: 220px; padding: .7rem; }
+        .add-form, .actions, .ai-input { display: flex; gap: .75rem; flex-wrap: wrap; }
+        input, textarea { box-sizing: border-box; padding: .7rem; font: inherit; max-width: 100%; }
+        input[type=text] { flex: 1; min-width: 0; }
+        textarea { display: block; width: 100%; margin: .5rem 0; resize: vertical; }
         button, a { display: inline-block; padding: .7rem 1rem; border: 0; border-radius: 6px; background: #176b55; color: white; text-decoration: none; cursor: pointer; }
+        button.secondary { background: #465e70; }
+        button:disabled { opacity: .6; cursor: wait; }
+        .staff-card { overflow-wrap: anywhere; }
+        .staff-card h3 { margin: 0 0 .4rem; }
+        .staff-card p { margin: .5rem 0; }
+        .published { white-space: pre-wrap; background: #f3f7f5; padding: .75rem; }
+        .warning { color: #8a4300; }
+        .ai-message { color: #a42a2a; }
+        label { display: block; font-weight: bold; margin-top: .75rem; }
         li { padding: .4rem 0; }
         .alert { padding: .75rem; margin-bottom: .75rem; border-radius: 6px; background: #eef4f7; }
     </style>
@@ -24,7 +35,8 @@
             <div class="alert {{ category }}">{{ message }}</div>
             {% endfor %}
         {% endwith %}
-        <form method="POST">
+        <form method="POST" class="add-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="text" name="name" maxlength="150" placeholder="Add a job description" required>
             <button type="submit">Add Job Description</button>
         </form>
@@ -37,5 +49,88 @@
             {% endfor %}
         </ul>
     </section>
+    <section>
+        <h2>Staff Job Duties</h2>
+        <p>Drafts are private to admins. Review and publish each staff member's duties before they appear on their dashboard and profile. Previously published duties remain visible while you edit a draft.</p>
+        {% for emp in employees %}
+        <article class="card staff-card" id="employee-{{ emp.id }}">
+            <h3>{{ emp.full_name() }}</h3>
+            <p><strong>Company:</strong> {{ emp.company or 'N/A' }} &middot; <strong>Job title:</strong> {{ emp.job_description or 'Not assigned' }}</p>
+            {% if emp.job_duties_draft and emp.job_duties_draft_title != emp.job_description %}
+            <p class="warning">This draft was written for {{ emp.job_duties_draft_title or 'an earlier job title' }}. Review it for the current title before saving or publishing.</p>
+            {% endif %}
+            {% if emp.job_duties_published and emp.job_description and emp.job_duties_published_title and emp.job_duties_published_title|lower == emp.job_description|lower %}
+            <p><strong>Currently published:</strong></p>
+            <div class="published">{{ emp.job_duties_published }}</div>
+            {% elif emp.job_duties_published %}
+            <p class="warning">The previous published duties are hidden because the job title changed.</p>
+            {% else %}
+            <p>Nothing published yet.</p>
+            {% endif %}
+            <form method="POST" action="{{ url_for('manage_employee_duties', employee_id=emp.id) }}" class="duties-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="job_title" value="{{ emp.job_description or '' }}">
+                <label for="duties-{{ emp.id }}">Private draft</label>
+                <textarea id="duties-{{ emp.id }}" name="duties" rows="6" maxlength="6000">{{ emp.job_duties_draft or '' }}</textarea>
+                <div class="actions">
+                    <button name="action" value="save" type="submit">Save Draft</button>
+                    <button name="action" value="publish" type="submit">Publish to Staff</button>
+                    {% if emp.job_duties_published %}
+                    <button class="secondary" name="action" value="unpublish" type="submit">Unpublish</button>
+                    {% endif %}
+                    <button class="secondary sample-button" type="button" data-title="{{ emp.job_description or '' }}">Use Sample Draft</button>
+                </div>
+                <label for="generic-title-{{ emp.id }}">Generic job title for Gemini</label>
+                <p>Only the title entered below is sent to Google Gemini. Do not enter a staff name, company name, or confidential information. AI drafts require admin review.</p>
+                <div class="ai-input">
+                    <input type="text" id="generic-title-{{ emp.id }}" class="generic-title" maxlength="150" placeholder="Example: Delivery Driver">
+                    <button class="secondary generate-button" type="button">Generate with Gemini</button>
+                </div>
+                <p class="ai-message" role="status" aria-live="polite"></p>
+            </form>
+        </article>
+        {% else %}
+        <p>No active staff found.</p>
+        {% endfor %}
+    </section>
+    <script>
+    const sampleDuties = {
+        'office staff': 'Assist with daily administrative work and maintain accurate records.\nRespond to routine inquiries and coordinate with team members.\nHandle documents and follow company procedures.',
+        'warehouse staff': 'Receive, check, organize, and store inventory.\nPrepare orders and keep inventory records accurate.\nMaintain a clean and safe work area.',
+        'driver': 'Drive safely and follow applicable road rules.\nInspect and maintain the assigned vehicle.\nCoordinate trips and complete required delivery records.',
+        'delivery assistant': 'Help prepare, load, and unload deliveries safely.\nCheck items and documents against delivery instructions.\nAssist the driver and report delivery issues.',
+        'in-house agent': 'Assist customers with product inquiries and orders.\nCoordinate order details with the team.\nMaintain accurate customer and transaction records.'
+    };
+    document.querySelectorAll('.duties-form').forEach(form => {
+        const editor = form.querySelector('textarea[name="duties"]');
+        const message = form.querySelector('.ai-message');
+        function mayReplace() {
+            return !editor.value.trim() || window.confirm('Replace the text in this draft editor? Saved drafts and published duties will not change until you save or publish.');
+        }
+        form.querySelector('.sample-button').addEventListener('click', event => {
+            const sample = sampleDuties[event.currentTarget.dataset.title.trim().toLowerCase()];
+            if (!sample) { message.textContent = 'No sample is available for this title. Write a draft or generate one with Gemini.'; return; }
+            if (mayReplace()) { editor.value = sample; message.textContent = 'Sample loaded. Review it and save as a draft.'; }
+        });
+        form.querySelector('.generate-button').addEventListener('click', async event => {
+            const title = form.querySelector('.generic-title').value.trim();
+            if (!title) { message.textContent = 'Enter a generic job title first.'; return; }
+            if (!mayReplace()) return;
+            const button = event.currentTarget;
+            button.disabled = true;
+            message.textContent = 'Generating draft...';
+            try {
+                const data = new URLSearchParams({csrf_token: form.elements.csrf_token.value, generic_title: title});
+                const response = await fetch('{{ url_for("generate_employee_duties") }}', {method: 'POST', body: data});
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || 'Unable to generate a draft.');
+                editor.value = result.duties;
+                message.textContent = 'AI draft loaded. Review it and save as a draft.';
+            } catch (error) {
+                message.textContent = error.message || 'Unable to generate a draft.';
+            } finally { button.disabled = false; }
+        });
+    });
+    </script>
 </body>
 </html>

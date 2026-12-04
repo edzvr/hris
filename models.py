@@ -104,6 +104,10 @@ class Employee(db.Model, UserMixin):
     archived_at = db.Column(db.DateTime, nullable=True)
     registration_pending = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text("FALSE"))
     job_description = db.Column(db.String(150), nullable=True)
+    job_duties_draft = db.Column(db.Text, nullable=True)
+    job_duties_draft_title = db.Column(db.String(150), nullable=True)
+    job_duties_published = db.Column(db.Text, nullable=True)
+    job_duties_published_title = db.Column(db.String(150), nullable=True)
     company = db.Column(db.String(50))       # Trece-Uno / Auto Expert
     email = db.Column(db.String(100))        # not unique
     contact_no = db.Column(db.String(20))
