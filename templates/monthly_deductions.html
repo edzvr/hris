@@ -25,7 +25,7 @@
         <p>Each employee card adds saved employee/employer shares from finalized cutoffs whose start date falls in this month. Monthly Attendance-Adjusted Base, SSS MSC, PhilHealth Base, and Pag-IBIG Fund Salary use the current system schedule. Older cutoffs with no saved salary basis are marked N/A. Verify against the latest agency portal schedule before payment.</p>
         <p>Employee Share (EE deductions from salary) reduces net pay. Employer Share (ER / Admin Portal Payment) is separate and does not reduce employee net pay. Portal totals exclude unavailable employer shares for older cutoffs.</p>
     </main>
-    <section class="employee-records" aria-label="Monthly employee deductions">
+    <section class="employee-records employee-list" aria-label="Monthly employee deductions">
         {% for row in monthly_employee_rows %}
         <article class="employee-record" data-employee="{{ row.employee.id }}">
             <header><div><h3>{{ row.employee.full_name() }}</h3><p class="employee-company">{{ 'Trece-Uno Auto Supply' if row.employee.company and row.employee.company.lower().startswith('trece') else 'Auto-Expert Auto Supply' }}</p></div><span class="record-count">{{ row.cutoff_count }} finalized cutoffs</span></header>

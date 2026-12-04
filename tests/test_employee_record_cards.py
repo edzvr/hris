@@ -95,6 +95,7 @@ def test_employee_cards_separate_duplicate_names_and_preserve_records(people, pa
     admin_id, auto_id, trece_id = people
     response = client_for(admin_id).get(path)
     assert response.status_code == 200
+    assert 'class="employee-records employee-list"' in response.get_data(as_text=True)
     cards = EmployeeCards(response.get_data(as_text=True)).cards
     assert auto_id in cards and trece_id in cards
     for employee_id, company, other_reference in (

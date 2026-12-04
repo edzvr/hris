@@ -86,7 +86,7 @@
 
     <section class="panel">
         <h2>Records</h2>
-        <div class="employee-records">
+        <div class="employee-records employee-list">
         {% for employee_id, employee_items in liabilities|groupby('employee_id') %}
         <article class="employee-record" data-employee="{{ employee_id }}">
             <header><div><h3>{{ employee_items[0].employee.full_name() }}</h3><p class="employee-company">{{ employee_items[0].employee.company or 'N/A' }}</p></div><span class="record-count">{{ employee_items|length }} liability records</span></header>

@@ -204,7 +204,7 @@
     <h2>Employee Loan Accounts</h2>
     <p>Current Outstanding is the remaining loan after finalized payroll deductions. Editing a balance does not approve pending requests or change past payroll deductions.</p>
     {% set employee_accounts = loan_accounts if current_user.role.lower() == 'admin' else [account] %}
-    <div class="employee-records">
+    <div class="employee-records employee-list">
     {% for item in employee_accounts %}
     {% set employee = item.employee if current_user.role.lower() == 'admin' else current_user %}
     {% set raw_company = (employee.company or '')|trim %}

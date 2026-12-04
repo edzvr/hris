@@ -39,7 +39,7 @@
             <button type="submit">View History</button>
         </form>
     </main>
-    <section class="employee-records" aria-label="Employee payroll histories">
+    <section class="employee-records employee-list" aria-label="Employee payroll histories">
         {% for employee_id, employee_records in records|groupby('employee_id') %}
         {% set employee = employee_records[0].employee %}
         <article class="employee-record" data-employee="{{ employee_id }}">

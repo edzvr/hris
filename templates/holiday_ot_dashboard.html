@@ -2,10 +2,11 @@
 <html>
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Holiday + Overtime Dashboard</title>
     <style>
         body { font-family: Arial, sans-serif; background: #f4f7f6; margin:0; padding:20px; }
-        .card { max-width: 1150px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+        .card { max-width: 1600px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
         h2 { color: #1976d2; text-align:center; }
         .table-wrap { width: 100%; overflow-x: auto; margin-top: 20px; }
         table { width: 100%; min-width: 1050px; border-collapse: collapse; }
@@ -29,7 +30,7 @@
         .ot-bulk-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px; border:1px solid #dce4ec; border-radius:8px; background:#f8fafc; }
         .ot-bulk-actions label { display:flex; align-items:center; gap:6px; margin-right:auto; }
         .ot-bulk-actions input[type="checkbox"], .ot-application-select { width:18px; height:18px; }
-        .attendance-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px; margin:12px 0; }
+        .attendance-cards { display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; margin:12px 0; }
         .attendance-employee { min-width:0; border:1px solid #dce4ec; border-radius:16px; background:#fff; overflow:hidden; }
         .attendance-employee-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; background:#f3f6fa; border-bottom:1px solid #dce4ec; }
         .attendance-identity { display:flex; align-items:center; gap:12px; }
@@ -42,6 +43,7 @@
         .attendance-employee table { min-width:900px; font-size:13px; }
         .attendance-empty { padding:24px; border:1px dashed #cbd5e1; border-radius:12px; color:#526174; }
         @media(max-width:600px) {
+            .filter form { grid-template-columns:1fr; }
             .attendance-employee-header { padding:14px; }
             .attendance-metrics { padding:12px 14px 0; }
         }
@@ -176,7 +178,7 @@
 
         <section aria-labelledby="attendance-report-heading">
         <h3 id="attendance-report-heading">Attendance Report by Cutoff</h3>
-        <p>One card per employee, with cutoff totals and daily attendance details. OT counts whole hours only, with a 3-hour daily maximum except for Trece-Uno Sunday OT. On smaller screens, scroll each card's table sideways.</p>
+        <p>Employees are listed one below another, with cutoff totals and daily attendance details. OT counts whole hours only, with a 3-hour daily maximum except for Trece-Uno Sunday OT. On smaller screens, scroll each employee's table sideways.</p>
         <div class="attendance-cards">
         {% for employee_id, employee_rows in attendance_report_rows|groupby('attendance.employee_id') %}
         {% set employee = employee_rows[0].attendance.employee %}
