@@ -982,6 +982,29 @@ def ensure_admin_payroll_access_column():
         db.session.commit()
 
 
+def ensure_nov30_attendance_approval_columns():
+    attendance_columns = {
+        column["name"] for column in inspect(db.engine).get_columns("attendances")
+    }
+    statements = {
+        "nov30_work_approved": (
+            "ALTER TABLE attendances ADD COLUMN nov30_work_approved "
+            "BOOLEAN NOT NULL DEFAULT FALSE"
+        ),
+        "nov30_work_approved_by": (
+            "ALTER TABLE attendances ADD COLUMN nov30_work_approved_by "
+            "INTEGER"
+        ),
+        "nov30_work_approved_at": (
+            "ALTER TABLE attendances ADD COLUMN nov30_work_approved_at TIMESTAMP"
+        ),
+    }
+    for column_name, statement in statements.items():
+        if column_name not in attendance_columns:
+            db.session.execute(text(statement))
+    db.session.commit()
+
+
 def ensure_employee_liability_schema():
     inspector = inspect(db.engine)
     if "employee_liabilities" in inspector.get_table_names():
@@ -1464,6 +1487,7 @@ with app.app_context():
     remove_employee_registration_name_key_constraint()
     ensure_evaluation_tracking_columns()
     ensure_payroll_columns()
+    ensure_nov30_attendance_approval_columns()
     ensure_biometric_access_columns()
     ensure_admin_payroll_access_column()
     ensure_employee_liability_schema()
@@ -12783,6 +12807,47 @@ def payroll_dashboard():
             ),
         }
 
+    nov30_attendance_review = None
+    nov30_approval_csrf = None
+    nov30_attendance_date = date(2026, 11, 30)
+    if (
+        current_user.role.lower() == 'admin'
+        and cutoff_start <= nov30_attendance_date < cutoff_end
+    ):
+        nov30_approval_csrf = session.setdefault(
+            'nov30_attendance_review_csrf', secrets.token_urlsafe(32)
+        )
+        recorded_rows = db.session.query(Attendance, Employee).join(
+            Employee, Attendance.employee_id == Employee.id
+        ).filter(
+            Attendance.date == nov30_attendance_date,
+            Employee.role.ilike('%staff%'),
+            Employee.registration_pending.is_(False),
+        ).order_by(
+            Employee.company, Employee.last_name, Employee.first_name, Attendance.id,
+        ).all()
+        row_counts = {}
+        for attendance, employee in recorded_rows:
+            row_counts[employee.id] = row_counts.get(employee.id, 0) + 1
+        approver_ids = {
+            attendance.nov30_work_approved_by
+            for attendance, _employee in recorded_rows
+            if attendance.nov30_work_approved_by is not None
+        }
+        approvers = {
+            employee.id: employee.full_name()
+            for employee in Employee.query.filter(Employee.id.in_(approver_ids)).all()
+        } if approver_ids else {}
+        nov30_attendance_review = [
+            {
+                'attendance': attendance,
+                'employee': employee,
+                'duplicate_count': row_counts[employee.id],
+                'approver_name': approvers.get(attendance.nov30_work_approved_by),
+            }
+            for attendance, employee in recorded_rows
+        ]
+
     return render_template("payroll_dashboard.html",
                            payroll_data=payroll_data,
                            accounting_totals=accounting_totals,
@@ -12791,8 +12856,77 @@ def payroll_dashboard():
                            start_cutoff=start_cutoff.date(),
                            end_cutoff=(end_cutoff - timedelta(days=1)).date(),
                            is_latest_completed_cutoff=is_latest_completed_cutoff,
+                           nov30_attendance_review=nov30_attendance_review,
+                           nov30_approval_csrf=nov30_approval_csrf,
                            latest_completed_start=latest_completed_start,
                            latest_completed_end=latest_completed_end - timedelta(days=1))
+
+
+@app.route('/admin/attendance/nov-30-2026/<int:attendance_id>/approve', methods=['POST'])
+@login_required
+def approve_nov30_attendance(attendance_id):
+    if current_user.role.lower() != 'admin':
+        abort(403)
+
+    expected_token = session.get('nov30_attendance_review_csrf')
+    submitted_token = request.form.get('csrf_token', '')
+    if not expected_token or not secrets.compare_digest(
+        expected_token.encode('utf-8'), submitted_token.encode('utf-8')
+    ):
+        abort(400, description='Invalid Nov 30 attendance approval security token.')
+
+    try:
+        cutoff_start, cutoff_end = payroll_cutoff_from_request(
+            request.form.get('cutoff_start', '')
+        )
+    except ValueError:
+        abort(400, description='Select a valid payroll cutoff containing Nov 30, 2026.')
+    review_date = date(2026, 11, 30)
+    if not cutoff_start <= review_date < cutoff_end:
+        abort(400, description='The selected payroll cutoff does not contain Nov 30, 2026.')
+
+    attendance = db.session.query(Attendance).join(
+        Employee, Attendance.employee_id == Employee.id
+    ).filter(
+        Attendance.id == attendance_id,
+        Attendance.date == review_date,
+        Employee.role.ilike('%staff%'),
+        Employee.registration_pending.is_(False),
+    ).first_or_404()
+    if not attendance.clock_in and not attendance.clock_out:
+        flash('Attendance cannot be approved without a recorded clock-in or clock-out.', 'warning')
+    elif Attendance.query.filter_by(
+        employee_id=attendance.employee_id, date=review_date
+    ).count() > 1:
+        flash('Reconcile duplicate attendance records before approving this date.', 'warning')
+    elif attendance.nov30_work_approved:
+        flash('Nov. 30 attendance has already been approved.', 'info')
+    else:
+        attendance.nov30_work_approved = True
+        attendance.nov30_work_approved_by = current_user.id
+        attendance.nov30_work_approved_at = datetime.utcnow()
+        db.session.add(AuditLog(
+            employee_id=current_user.id,
+            employee_name=current_user.full_name(),
+            company=current_user.company,
+            action=f'Approved Nov. 30, 2026 attendance for employee #{attendance.employee_id}',
+            path=request.path,
+            ip_address=request.remote_addr,
+            status_code=302,
+        ))
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            logger.exception(
+                'Could not approve Nov. 30, 2026 attendance record %s', attendance_id
+            )
+            flash('Attendance approval could not be saved. No changes were applied.', 'danger')
+        else:
+            flash('Nov. 30 attendance review approved and recorded.', 'success')
+    return redirect(url_for(
+        'payroll_dashboard', cutoff_start=cutoff_start.isoformat()
+    ))
 
 # ------------------ HOLIDAY + OVERTIME ------------------
 @app.route('/holiday_overtime', methods=['GET'])

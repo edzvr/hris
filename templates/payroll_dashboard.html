@@ -53,6 +53,11 @@
         .payroll-notes { margin-top: 12px; color: #586b7a; }
         .payroll-notes summary { cursor: pointer; font-weight: 600; }
         .payroll-notes p { margin-bottom: 0; }
+        .nov30-review-list { display: grid; gap: 7px; }
+        .nov30-review-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) minmax(160px, .8fr) auto; gap: 8px; align-items: center; padding: 9px; border: 1px solid #d6e0e7; border-radius: 7px; }
+        .nov30-review-row p { margin: 0; overflow-wrap: anywhere; }
+        .nov30-review-approved { color: #1d7a46; font-weight: 700; }
+        @media (max-width: 700px) { .nov30-review-row { grid-template-columns: minmax(0, 1fr); } .nov30-review-row form, .nov30-review-row button { width: 100%; } }
         .bulk-toolbar { position: sticky; top: 0; z-index: 8; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 10px 0 7px; padding: 8px 11px; border: 1px solid #cbd7e0; border-radius: 7px; background: rgba(255, 255, 255, .97); box-shadow: 0 2px 8px rgba(29, 43, 54, .08); }
         .toolbar-actions { align-items: center; }
         .toolbar-actions a { color: #17577e; font-weight: 600; }
@@ -195,6 +200,47 @@
             <p>The combined de minimis ceiling is only a tax-exempt limit, not extra salary or an automatic allowance. Only rice subsidy is automatically added at ₱95 per worked day; other de minimis benefits count only when an amount is entered. Each category keeps its own applicable limit.</p>
         </details>
     </section>
+
+    {% if nov30_attendance_review is not none %}
+    <section class="panel" aria-labelledby="nov30-attendance-review-heading">
+        <div class="panel-heading">
+            <h2 id="nov30-attendance-review-heading">Nov. 30, 2026 Attendance Review</h2>
+            <p class="muted">Admin approval records that the attendance entry was reviewed. It does not change payroll calculation. Actual work and regular-holiday eligibility continue to follow the payroll rules, including the attendance-before-and-after requirement for unworked regular-holiday pay.</p>
+        </div>
+        {% if nov30_attendance_review %}
+        <div class="nov30-review-list">
+            {% for row in nov30_attendance_review %}
+            <article class="nov30-review-row">
+                <p><strong>{{ row.employee.full_name() }}</strong><br>{{ row.employee.company or 'N/A' }}</p>
+                <p>
+                    Clock in: {{ row.attendance.clock_in.strftime('%I:%M %p') if row.attendance.clock_in else 'Not recorded' }}<br>
+                    Clock out: {{ row.attendance.clock_out.strftime('%I:%M %p') if row.attendance.clock_out else 'Not recorded' }}
+                </p>
+                {% if row.attendance.nov30_work_approved %}
+                <p class="nov30-review-approved">
+                    Approved{% if row.approver_name %} by {{ row.approver_name }}{% endif %}
+                    {% if row.attendance.nov30_work_approved_at %}<br>{{ row.attendance.nov30_work_approved_at|manila_datetime }} PHT{% endif %}
+                </p>
+                {% elif row.duplicate_count > 1 %}
+                <p class="review-needed">Duplicate records — reconcile before approval.</p>
+                {% else %}
+                <p class="review-needed">Pending Admin review</p>
+                {% endif %}
+                {% if not row.attendance.nov30_work_approved and row.duplicate_count == 1 and (row.attendance.clock_in or row.attendance.clock_out) %}
+                <form method="POST" action="{{ url_for('approve_nov30_attendance', attendance_id=row.attendance.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ nov30_approval_csrf }}">
+                    <input type="hidden" name="cutoff_start" value="{{ start_cutoff.isoformat() }}">
+                    <button type="submit">Approve Attendance</button>
+                </form>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p>No staff attendance records were found for Nov. 30, 2026.</p>
+        {% endif %}
+    </section>
+    {% endif %}
 
     <details class="panel report-tools" open>
         <summary>Reports and payroll tools</summary>

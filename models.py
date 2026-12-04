@@ -272,6 +272,11 @@ class Attendance(db.Model):
     is_restday_ot = db.Column(db.Boolean, default=False)
     is_holiday_ot = db.Column(db.Boolean, default=False)
     ot_status = db.Column(db.String(20), default="Pending")
+    nov30_work_approved = db.Column(
+        db.Boolean, nullable=False, default=False, server_default=db.text("FALSE")
+    )
+    nov30_work_approved_by = db.Column(db.Integer, nullable=True)
+    nov30_work_approved_at = db.Column(db.DateTime, nullable=True)
 
     employee = db.relationship("Employee", back_populates="attendances")
 
