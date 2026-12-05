@@ -211,6 +211,7 @@
 
 <section class="section">
     <h3>Reports &amp; Exports</h3>
+    {% include 'partials/download_privacy_notice.html' %}
     <table>
         <tr><th class="left">Report</th><th>Excel</th><th>PDF</th><th>CSV</th></tr>
         {% for key, label in [('register','Government Contribution Register'),('sss','SSS Monthly Report'),('philhealth','PhilHealth Monthly Report'),('pagibig','Pag-IBIG Monthly Report'),('remittance','Monthly Remittance Summary'),('payment','Government Payment Summary'),('liability','Employer Liability Summary'),('labor','Labor Cost Summary'),('cost_per_employee','Cost Per Employee Summary')] %}

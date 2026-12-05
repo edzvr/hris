@@ -47,6 +47,7 @@
 
     <section class="card">
         <h2>Uploaded 201 Documents</h2>
+        {% include 'partials/download_privacy_notice.html' %}
         <table><thead><tr><th>Phase</th><th>Document Type</th><th>Filename</th><th>Retention</th><th>Uploaded</th><th>Download</th></tr></thead><tbody>
         {% for document in documents %}<tr><td>{{ document.phase }}</td><td>{{ document.document_type }}</td><td>{{ document.original_filename }}</td><td>{{ document.retention_years or 'N/A' }} years</td><td>{{ document.uploaded_at.strftime('%Y-%m-%d') if document.uploaded_at else 'N/A' }}</td><td><a class="btn" href="{{ url_for('download_employee_document', document_id=document.id) }}">Download</a></td></tr>
         {% else %}<tr><td colspan="6">No 201 documents uploaded yet.</td></tr>{% endfor %}

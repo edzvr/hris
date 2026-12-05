@@ -293,6 +293,7 @@
         {% endfor %}
         </div>
         <a href="{{ url_for('holiday_ot_dashboard', cutoff_start=cutoff_start, company=request.args.get('company', ''), status=filter_status, employee_search=employee_search, export='attendance_csv') }}" class="btn">Export Attendance Report CSV</a>
+        {% include 'partials/download_privacy_notice.html' %}
         </section>
 
         <div class="table-wrap">

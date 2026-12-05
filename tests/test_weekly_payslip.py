@@ -52,6 +52,55 @@ def test_pdf_download_footer_keeps_original_content_and_adds_no_receipt_page():
         assert 'Original footer' in text
         assert 'Downloaded by: Test Admin (Admin)' in text
         assert stamped.headers['X-HRIS-Downloaded-At'] in text
+        assert 'Confidential HRIS document.' in text
+
+
+def test_payslip_download_has_payslip_notice_on_same_page():
+    buffer = BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(612, 792))
+    pdf.drawString(50, 700, 'Payslip contents')
+    pdf.save()
+    user = SimpleNamespace(is_authenticated=True, role='staff', full_name=lambda: 'Test Staff')
+    with app.test_request_context('/payslip/1/1/download'), patch("hris.current_user", user):
+        response = Response(buffer.getvalue(), mimetype='application/pdf')
+        response.headers['Content-Disposition'] = 'attachment; filename=payslip.pdf'
+        reader = PdfReader(BytesIO(stamp_download_response(response).data))
+        assert len(reader.pages) == 1
+        text = reader.pages[0].extract_text()
+        assert 'Payslip contents' in text
+        assert 'Confidential payslip.' in text
+
+
+def test_loan_statement_multipage_notice_stays_on_last_page():
+    buffer = BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(612, 792))
+    pdf.drawString(50, 700, 'First page')
+    pdf.showPage()
+    pdf.drawString(50, 700, 'Last page')
+    pdf.save()
+    user = SimpleNamespace(is_authenticated=True, role='staff', full_name=lambda: 'Test Staff')
+    with app.test_request_context('/loan/statement/1/download'), patch("hris.current_user", user):
+        response = Response(buffer.getvalue(), mimetype='application/pdf')
+        response.headers['Content-Disposition'] = 'attachment; filename=loan.pdf'
+        reader = PdfReader(BytesIO(stamp_download_response(response).data))
+        assert len(reader.pages) == 2
+        assert 'First page' in reader.pages[0].extract_text()
+        text = reader.pages[1].extract_text()
+        assert 'Last page' in text
+        assert 'Confidential loan statement.' in text
+
+
+def test_uploaded_hr_template_pdf_is_not_modified():
+    buffer = BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(612, 792))
+    pdf.drawString(50, 700, 'Original uploaded template')
+    pdf.save()
+    original = buffer.getvalue()
+    user = SimpleNamespace(is_authenticated=True, role='admin', full_name=lambda: 'Test Admin')
+    with app.test_request_context('/admin/hr-templates/1/download'), patch("hris.current_user", user):
+        response = Response(original, mimetype='application/pdf')
+        response.headers['Content-Disposition'] = 'attachment; filename=template.pdf'
+        assert stamp_download_response(response).data == original
 
 
 def test_verification_record_time_is_displayed_in_manila_not_raw_utc():

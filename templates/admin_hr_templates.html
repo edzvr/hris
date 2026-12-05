@@ -31,6 +31,7 @@
   <section class="panel">
     <h1>HR Templates</h1>
     <p>Admin-only library. Uploaded files are private to HRIS admins. Download a file to edit in Word or Excel, then upload the revised file; alternatively, provide an HTTPS link to an online editable document.</p>
+    {% include 'partials/download_privacy_notice.html' %}
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% for category, message in messages %}
         <p class="status {{ category }}">{{ message }}</p>

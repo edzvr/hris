@@ -42,6 +42,7 @@
   <section class="panel">
     <h1>{{ 'HR Document Generator' if is_admin else 'My HR Documents' }}</h1>
     <p class="notice"><strong>Document records:</strong> HR letters, memos, NTE/NOD, deduction agreements, and other notices can be uploaded as PDF, issued privately to the selected employee, and signed in HRIS or printed for a wet signature. The electronic signature records the signer, time, method, and statement; it does not guarantee legal sufficiency. Have HR/legal review the document and deduction terms.</p>
+    {% include 'partials/download_privacy_notice.html' %}
     {% if is_admin %}
     <p>Approved loan applications automatically create a draft agreement here. Review the PDF, then issue it to add it to the employee's HRIS documents and email the PDF for signature.</p>
     <p><a href="#archived-documents">View Archived HR Documents ({{ archived_documents|length }})</a></p>

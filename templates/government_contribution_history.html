@@ -20,6 +20,7 @@
 {% set peso = '₱{:,.2f}' %}
 <main class="section">
     <h2>Employee Contribution History &mdash; {{ employee.full_name() }}</h2>
+    {% include 'partials/download_privacy_notice.html' %}
     <p class="muted">Attendance earnings use calendar dates. Saved payroll totals use cutoff start month and may include drafts or days outside the month; calendar-month deductions require review. SSS is a basic-pay preview excluding OT and must be verified with SSS.</p>
     <p class="muted">Employee No. {{ employee.id }} &middot; SSS {{ employee.sss or 'missing' }} &middot; PhilHealth {{ employee.philhealth or 'missing' }} &middot; Pag-IBIG {{ employee.pagibig or 'missing' }}</p>
     <p>

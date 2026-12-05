@@ -35,6 +35,7 @@
         <a class="btn btn-green" href="{{ url_for('peer_evaluation') }}">Monthly Peer Evaluation</a>
         <a class="btn" href="{{ url_for('evaluation_results_export', file_format='pdf') }}">Download PDF</a>
         <a class="btn" href="{{ url_for('evaluation_results_export', file_format='csv') }}">Download CSV</a>
+        {% include 'partials/download_privacy_notice.html' %}
     </section>
     <section class="card">
         <h2>Evaluation History</h2>

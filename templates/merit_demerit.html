@@ -74,6 +74,7 @@
 
     <!-- Export Options -->
     <div style="margin-top:20px;">
+        {% include 'partials/download_privacy_notice.html' %}
         <a href="{{ url_for('export_data', data_type='merit_demerit_csv', employee_id=employee.id) }}" class="btn">Export to CSV</a>
         <a href="{{ url_for('export_data', data_type='merit_demerit_excel', employee_id=employee.id) }}" class="btn">Export to Excel</a>
         <a href="{{ url_for('export_data', data_type='merit_demerit_pdf', employee_id=employee.id) }}" class="btn">Download PDF</a>

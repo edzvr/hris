@@ -553,6 +553,7 @@ def test_generated_loan_draft_edit_is_preserved_in_preview_and_issue(monkeypatch
             if endpoint == 'download':
                 assert 'Downloaded by:' in text
                 assert 'Downloaded at:' in text
+                assert 'Confidential HR document.' in text
             assert 'including additional loans.' in text.replace('\n', ' ')
             assert 'Current total outstanding loan balance' not in text
             assert 'Employee Signature / Date' in text

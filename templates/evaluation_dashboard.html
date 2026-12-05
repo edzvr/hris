@@ -27,6 +27,7 @@
         <a href="{{ url_for('manage_questions') }}" class="btn">Edit / Approve Questionnaire</a>
         <a href="{{ url_for('evaluation_results_export', file_format='pdf') }}" class="btn">Download All Results PDF</a>
         <a href="{{ url_for('evaluation_results_export', file_format='csv') }}" class="btn">Download All Results CSV</a>
+        {% include 'partials/download_privacy_notice.html' %}
         <form method="GET" action="{{ url_for('evaluation_results_export', file_format='pdf') }}" style="margin-top:10px;">
             <select name="employee_id" required>
                 <option value="">Download one employee</option>

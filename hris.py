@@ -1688,6 +1688,7 @@ def stamp_download_response(response):
     unmodified_document_endpoints = {
         'download_employee_document',
         'download_file',
+        'download_hr_template',
         'view_hr_document_attachment',
         'view_wet_signed_hr_document',
     }
@@ -1727,6 +1728,31 @@ def stamp_download_response(response):
                 )
             stamp_buffer = io.BytesIO()
             stamp_pdf = canvas.Canvas(stamp_buffer, pagesize=page_size)
+            notice_by_endpoint = {
+                'download_payslip': 'Confidential payslip. Contains private payroll information; handle securely.',
+                'payroll': 'Confidential payslip. Contains private payroll information; handle securely.',
+                'monthly_payroll': 'Confidential payroll statement. Contains private payroll information; handle securely.',
+                'download_hr_document': 'Confidential HR document. Contains private HR information; handle securely.',
+                'employee_201_pdf': 'Confidential employee record. Contains private personnel information; handle securely.',
+                'download_employee_profile': 'Confidential employee record. Contains private personnel information; handle securely.',
+                'attendance': 'Confidential attendance report. Contains private employee information; handle securely.',
+                'download_loan_statement': 'Confidential loan statement. Contains private financial information; handle securely.',
+                'create_loan_agreement': 'Confidential loan agreement. Contains private financial information; handle securely.',
+            }
+            notice = notice_by_endpoint.get(
+                request.endpoint,
+                'Confidential HRIS document. Handle personal and business information securely.',
+            )
+            notice_x = 220 if loan_agreement else 30
+            notice_width = page_size[0] - notice_x - (160 if loan_agreement else 30)
+            notice_font_size = 7
+            text_width = stamp_pdf.stringWidth(notice, 'Helvetica-Bold', notice_font_size)
+            if text_width > notice_width:
+                notice_font_size *= notice_width / text_width
+            stamp_pdf.setFillColorRGB(0.7, 0.1, 0.1)
+            stamp_pdf.setFont('Helvetica-Bold', notice_font_size)
+            stamp_pdf.drawString(notice_x, 74 if loan_agreement else 34, notice)
+            stamp_pdf.setFillColorRGB(0, 0, 0)
             downloaded_by_text = f'Downloaded by: {downloaded_by}'
             stamp_font_size = 7
             if loan_agreement:

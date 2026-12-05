@@ -54,6 +54,7 @@
             <button type="submit">Apply filters</button>
             {% if data %}<button type="submit" name="export" value="csv">Export filtered CSV</button>{% endif %}
         </form>
+        {% if data %}{% include 'partials/download_privacy_notice.html' %}{% endif %}
     </header>
     {% if data %}
     <section class="card notice" aria-label="Reporting scope">
