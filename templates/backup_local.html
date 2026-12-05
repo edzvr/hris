@@ -8,10 +8,16 @@
 <body>
   <div class="card">
     <h2>Backup Options</h2>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <p role="alert">{{ message }}</p>
+      {% endfor %}
+    {% endwith %}
     <p>I-download ang backup at itago sa ligtas na lugar (hal. USB o private Google Drive). Huwag i-share dahil may personal na data ng mga employee.</p>
 
     <h3>Complete Backup (Recommended)</h3>
-    <p>Lahat ng HRIS records (employees, attendance, payroll, loan, leave, atbp.) kasama ang mga uploaded na photo at file. ZIP file.</p>
+    <p>HRIS database records kasama ang uploaded photos, 201 documents, company files, HR documents, signed copies, at HR templates. ZIP file.</p>
+    <p>Hindi kasama ang offline attendance na hindi pa na-sync at ang server configuration o credentials. I-sync muna ang mga pending entry bago mag-backup.</p>
     <a class="btn btn-primary" href="{{ url_for('download_db') }}">💾 Download Complete Backup</a>
 
     <h3>Database Only</h3>

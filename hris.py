@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 import sqlite3
 import tempfile
+from contextlib import closing
 from urllib.parse import urlsplit
 from decimal import Decimal, InvalidOperation
 import struct
@@ -16146,29 +16147,81 @@ def bulletin():
     return render_template("bulletin.html", posts=posts)
 
 # ------------------BACK UP ------------------
-BACKUP_FILE_FOLDERS = ('static/uploads', 'static/files')
+def verify_backup_documents(archive, database_bytes):
+    with tempfile.TemporaryDirectory() as backup_dir:
+        database_path = os.path.join(backup_dir, 'snapshot.db')
+        with open(database_path, 'wb') as snapshot:
+            snapshot.write(database_bytes)
+        with closing(sqlite3.connect(database_path)) as connection:
+            expected = []
+            for employee_id, attachment, signed_copy in connection.execute(
+                'SELECT employee_id, attachment_filename, wet_signed_filename FROM hr_documents'
+            ):
+                for filename in (attachment, signed_copy):
+                    if filename:
+                        expected.append(f'instance/hr_documents/{employee_id}/{filename}')
+            for employee_id, filename in connection.execute(
+                'SELECT employee_id, stored_filename FROM employee_documents'
+            ):
+                expected.append(f'static/uploads/employee_201/{employee_id}/{filename}')
+            for (filename,) in connection.execute(
+                'SELECT stored_filename FROM hr_templates WHERE stored_filename IS NOT NULL'
+            ):
+                if filename:
+                    expected.append(f'instance/hr_templates/{filename}')
+    available = set(archive.namelist())
+    missing_count = sum(name not in available for name in expected)
+    if missing_count:
+        raise OSError(f'Backup is missing {missing_count} referenced document file(s)')
 
 
 def build_complete_backup_zip():
     import zipfile
     buffer = io.BytesIO()
-    file_count = 0
+    folders = [
+        (app.config['UPLOAD_FOLDER'], 'static/uploads'),
+        (app.config['FILES_FOLDER'], 'static/files'),
+        (app.config['HR_DOCUMENTS_FOLDER'], 'instance/hr_documents'),
+        (app.config['HR_TEMPLATES_FOLDER'], 'instance/hr_templates'),
+    ]
+    legacy_uploads = os.path.join(app.static_folder, 'uploads')
+    if (os.path.normcase(os.path.realpath(legacy_uploads))
+            != os.path.normcase(os.path.realpath(app.config['UPLOAD_FOLDER']))
+            and os.path.isdir(legacy_uploads)):
+        folders.append((legacy_uploads, 'legacy/static/uploads'))
+
+    def raise_walk_error(error):
+        raise error
+
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('hris_database.db', build_database_backup_bytes())
-        for relative_root in BACKUP_FILE_FOLDERS:
-            source_root = os.path.join(basedir, relative_root)
+        database_bytes = build_database_backup_bytes()
+        archive.writestr('hris_database.db', database_bytes)
+        contents = [
+            'hris_database.db: HRIS database records',
+        ]
+        for source_root, archive_root in folders:
             if not os.path.isdir(source_root):
-                continue
-            for root, _, filenames in os.walk(source_root):
+                raise FileNotFoundError(f'Backup storage directory is unavailable: {source_root}')
+            file_count = 0
+            for root, directories, filenames in os.walk(source_root, onerror=raise_walk_error):
+                for directory in directories:
+                    if os.path.islink(os.path.join(root, directory)):
+                        raise OSError(f'Cannot back up linked directory: {os.path.join(root, directory)}')
                 for filename in filenames:
                     source_path = os.path.join(root, filename)
-                    archive_name = os.path.relpath(source_path, basedir).replace(os.sep, '/')
+                    relative_name = os.path.relpath(source_path, source_root).replace(os.sep, '/')
+                    archive_name = f'{archive_root}/{relative_name}'
                     archive.write(source_path, archive_name)
                     file_count += 1
+            contents.append(f'{archive_root}/: {file_count} files')
+        verify_backup_documents(archive, database_bytes)
+        contents.extend([
+            'legacy/static/uploads/ contains profile uploads from the default static folder when configured upload storage differs.',
+            'Device-only offline attendance awaiting sync and server configuration/secrets are not included.',
+        ])
         archive.writestr(
             'BACKUP_CONTENTS.txt',
-            'hris_database.db: all HRIS records (employees, attendance, payroll, loans, leave, etc.)\n'
-            f'static/: {file_count} uploaded profile/company files\n',
+            '\n'.join(contents) + '\n',
         )
     return buffer.getvalue()
 
@@ -16199,7 +16252,12 @@ def backup():
 def download_db():
     if "admin" not in current_user.role.lower():
         return "Access denied", 403
-    backup_bytes = build_complete_backup_zip()
+    try:
+        backup_bytes = build_complete_backup_zip()
+    except OSError:
+        logger.exception('Complete backup failed while reading file storage')
+        flash('Backup failed because required file storage could not be read or a referenced document is missing. Contact the system administrator.', 'danger')
+        return redirect(url_for('backup'))
     record_audit_action('Downloaded complete backup with files')
     return send_file(
         io.BytesIO(backup_bytes),
