@@ -205,6 +205,55 @@ def test_staff_can_correct_only_missing_clock_out_and_admin_approval_preserves_c
             db.session.commit()
 
 
+def test_correction_requires_reason_and_confirms_only_saved_requests():
+    with app.app_context():
+        staff = Employee(first_name='Notice', last_name='Staff', role='staff', company='Trece-Uno')
+        admin = Employee(first_name='Notice', last_name='Admin', role='admin')
+        db.session.add_all([staff, admin])
+        db.session.commit()
+        staff_id, admin_id = staff.id, admin.id
+    try:
+        client = app.test_client()
+        with app.app_context():
+            log_in(client, db.session.get(Employee, staff_id))
+        form = {
+            'correction_date': '2026-11-28',
+            'requested_clock_in': '2026-11-28T08:00',
+            'requested_clock_out': '2026-11-28T17:00',
+            'reason': '   ',
+        }
+        for reason in ('   ', 'x' * 501):
+            response = client.post(
+                '/attendance/correction', data={**form, 'reason': reason}, follow_redirects=True
+            )
+            assert b'Application not submitted' in response.data
+            assert b'Enter a reason' in response.data
+            assert b'Successfully submitted' not in response.data
+            with app.app_context():
+                assert AttendanceCorrection.query.filter_by(employee_id=staff_id).count() == 0
+
+        response = client.post(
+            '/attendance/correction',
+            data={**form, 'reason': 'Unable to clock out'},
+            follow_redirects=True,
+        )
+        assert b'Successfully submitted for admin review' in response.data
+        assert b'Your attendance correction is now Pending' in response.data
+        with app.app_context():
+            correction = AttendanceCorrection.query.filter_by(employee_id=staff_id).one()
+            assert correction.reason == 'Unable to clock out'
+            assert correction.status == 'Pending'
+            log_in(client, db.session.get(Employee, admin_id))
+        response = client.get('/admin/attendance-corrections')
+        assert b'Notice Staff' in response.data and b'Unable to clock out' in response.data
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            AttendanceCorrection.query.filter_by(employee_id=staff_id).delete()
+            Employee.query.filter(Employee.id.in_([staff_id, admin_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
 def test_attendance_api_blocks_second_record_for_same_day():
     attendance_date = datetime.now(ZoneInfo('Asia/Manila')).date()
     with app.app_context():

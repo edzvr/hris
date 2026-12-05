@@ -55,6 +55,7 @@ def test_attendance_cards_keep_each_employees_records_separate():
             reason="Delivery",
             status="Pending",
         )
+        rows[0]["pending_applications"] = [application]
         html = render_template(
             "holiday_ot_dashboard.html", attendance_report_rows=rows,
             cutoff_start="2026-10-17", filter_status="", employee_search="",
@@ -65,12 +66,17 @@ def test_attendance_cards_keep_each_employees_records_separate():
             cutoff_start="2026-10-17", filter_status="", employee_search="",
             applications=[], records=[],
         )
+        staff_html = render_template("apply_ot.html", applications=[application])
     parser = CardParser()
     parser.feed(html)
     assert html.index("Employee OT Applications") < html.index("Attendance Report by Cutoff")
     assert 'id="select-all-pending-ot"' in html
     assert 'name="application_ids"' in html
     assert "Approve Selected" in html and "Reject Selected" in html
+    assert "Requested OT Hours" in html
+    assert html.count("1 hr 59 min") == 2
+    assert "Requested Hours" in staff_html and "1 hr 59 min" in staff_html
+    assert "not necessarily payable OT" in html
     assert len(parser.cards) == 2
     assert "Alice Staff" in parser.cards[0] and "Bob Staff" not in parser.cards[0]
     assert "2026-10-19" in parser.cards[0] and "2026-10-21" in parser.cards[0]
@@ -79,6 +85,21 @@ def test_attendance_cards_keep_each_employees_records_separate():
     assert "No In" in parser.cards[0] and "No Out" in parser.cards[0]
     assert "/attendance/1?cutoff_start=2026-10-17" in html
     assert "No attendance records found for this cutoff and employee search." in empty
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (time(17, 1), time(19, 0), "1 hr 59 min"),
+        (time(12, 0), time(15, 0), "3 hr 00 min"),
+        (time(17, 0), time(17, 0), "Invalid time range"),
+    ],
+)
+def test_requested_ot_duration_is_exact_and_not_payroll_rounded(start, end, expected):
+    from hris import format_requested_ot_duration
+
+    application = SimpleNamespace(ot_date=date(2026, 11, 23), start_time=start, end_time=end)
+    assert format_requested_ot_duration(application) == expected
 
 
 @pytest.mark.parametrize(
@@ -98,6 +119,7 @@ def test_dtr_uses_scheduled_hours(
     employee = SimpleNamespace(id=1, company=company)
     target_date = date(2026, 10, day)
     attendance = SimpleNamespace(
+        id=1,
         employee=employee,
         date=target_date,
         clock_in=datetime(2026, 10, day, start),
@@ -458,10 +480,16 @@ def test_admin_can_bulk_decide_pending_ot_applications(action, expected_status):
             start_time=time(17, 1), end_time=time(20),
             reason="Outside selected cutoff", status="Pending",
         )
-        db.session.add_all([first_attendance, second_attendance, *selected, outside_cutoff])
+        unselected = OTApplication(
+            employee_id=first_id, ot_date=date(2026, 11, 25),
+            start_time=time(17, 1), end_time=time(19),
+            reason="Not selected", status="Pending",
+        )
+        db.session.add_all([first_attendance, second_attendance, *selected, outside_cutoff, unselected])
         db.session.commit()
         selected_ids = [application.id for application in selected]
         outside_cutoff_id = outside_cutoff.id
+        unselected_id = unselected.id
 
     try:
         client = app.test_client()
@@ -503,6 +531,7 @@ def test_admin_can_bulk_decide_pending_ot_applications(action, expected_status):
             if action == "approve":
                 assert [record.overtime_hours for record in saved_attendance] == [2, 2]
             assert db.session.get(OTApplication, outside_cutoff_id).status == "Pending"
+            assert db.session.get(OTApplication, unselected_id).status == "Pending"
     finally:
         with app.app_context():
             db.session.rollback()

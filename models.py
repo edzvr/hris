@@ -331,6 +331,24 @@ class AttendanceCorrection(db.Model):
     reviewer = db.relationship("Employee", foreign_keys=[reviewed_by])
 
 
+class AttendanceSyncEvent(db.Model):
+    __tablename__ = "attendance_sync_events"
+
+    id = db.Column(db.String(36), primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    kind = db.Column(db.String(20), nullable=False)
+    payload_hash = db.Column(db.String(64), nullable=False)
+    response_json = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AttendanceRuleSettings(db.Model):
+    __tablename__ = "attendance_rule_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    block_from_date = db.Column(db.Date, nullable=False)
+
+
 class OTApplication(db.Model):
     __tablename__ = "ot_applications"
 

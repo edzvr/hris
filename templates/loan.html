@@ -79,7 +79,7 @@
         <button type="button" class="btn" id="loan-employee-search-clear">Show All</button>
     </section>
     {% set pending_loan_applications = loans|selectattr('status', 'equalto', 'Pending')|list %}
-    <section class="no-print">
+    <section class="no-print" id="pending-loan-applications">
         <h2>Pending Loan Applications ({{ pending_loan_applications|length }})</h2>
         <p>Review and approve or decline staff loan applications here.</p>
         {% if pending_loan_applications %}

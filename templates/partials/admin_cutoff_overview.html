@@ -26,12 +26,12 @@
       ('no-record', 'No record / verify', cutoff_overview.totals.no_record, 'Past scheduled days; not auto-absent'),
       ('requests', 'Pending requests', cutoff_overview.totals.pending_requests, 'Requests dated within this cutoff')
     ] %}
-    <button type="button" class="cutoff-kpi" data-cutoff-filter="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">
+    <button type="button" class="cutoff-kpi" data-cutoff-filter="{{ key }}" aria-controls="cutoff-results" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">
       <span>{{ label }}</span><strong>{{ value }}</strong><small>{{ note }}</small>
     </button>
     {% endfor %}
   </div>
-  <details class="cutoff-issue-details" open>
+  <details class="cutoff-issue-details" id="cutoff-missing-out-details" open>
     <summary>Missing clock-out details — {{ cutoff_overview.totals.missing_out }} past-day occurrence(s)</summary>
     <div class="cutoff-issue-list">
       {% set missing_count = namespace(value=0) %}
@@ -75,7 +75,7 @@
   <p class="cutoff-explainer">Read-only overview. Last pay uses each employee’s latest finalized cutoff before this period, with its exact dates.
     No record does not automatically mean absent. Today’s open shift is awaiting clock-out, not a confirmed missing clock-out.
     Current loan balances are live, not historical cutoff balances.</p>
-  <div class="cutoff-tools">
+  <div class="cutoff-tools" id="cutoff-results" tabindex="-1">
     <label for="cutoff-search">Find employee <input id="cutoff-search" type="search" placeholder="Name, company or employee ID" autocomplete="off"></label>
     <label for="cutoff-status">Show
       <select id="cutoff-status">
@@ -155,11 +155,11 @@
         </p>
         <div class="cutoff-row-actions">
           <a href="{{ url_for('attendance', employee_id=row.employee.id, cutoff_start=cutoff_overview.start) }}">Attendance / DTR</a>
-          <a href="{{ url_for('loan', company=selected_company or '') }}">Loan accounts</a>
+          <a href="{{ url_for('loan') }}{% if row.requests.loans %}#pending-loan-applications{% endif %}">{{ 'Review loan applications' if row.requests.loans else 'Loan accounts' }}</a>
           <a href="{{ url_for('payroll_loan_review', cutoff_start=cutoff_overview.start) }}">Loan skips</a>
           {% if row.requests.corrections %}<a href="{{ url_for('admin_attendance_corrections') }}">Review corrections</a>{% endif %}
-          {% if row.requests.overtime %}<a href="{{ url_for('holiday_ot_dashboard', company=selected_company or '', cutoff_start=cutoff_overview.start) }}">Review overtime</a>{% endif %}
-          {% if row.requests.leaves %}<a href="{{ url_for('leave') }}">Review leave</a>{% endif %}
+          {% if row.requests.overtime %}<a href="{{ url_for('holiday_ot_dashboard', company=selected_company or '', cutoff_start=cutoff_overview.start, employee_id=row.employee.id, status='Pending') }}#ot-applications">Review overtime</a>{% endif %}
+          {% if row.requests.leaves %}<a href="{{ url_for('leave') }}#leave-history">Review leave</a>{% endif %}
         </div>
       </details>
     </article>

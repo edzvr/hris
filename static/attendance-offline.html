@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Offline Attendance</title>
+  <style>
+    body { font: 16px Arial, sans-serif; background: #f4f7f6; color: #263238; margin: 0; padding: 16px; }
+    main { max-width: 700px; margin: auto; }
+    section { background: white; padding: 16px; margin-bottom: 12px; border-radius: 8px; }
+    label { display: block; margin: 10px 0; font-weight: bold; }
+    input, textarea, button { box-sizing: border-box; padding: 10px; font: inherit; max-width: 100%; }
+    input, textarea { display: block; width: 100%; }
+    button { min-height: 44px; margin: 4px; }
+    #offline-attendance-status { padding: 10px; background: #fff3cd; }
+    #offline-attendance-status[data-error="true"] { background: #fee2e2; }
+    li { margin: 12px 0; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Offline Attendance</h1>
+  <p id="offline-account"></p>
+  <p>Entries are saved on this trusted phone and are provisional until the server confirms them. Reconnect and open this page or the dashboard to sync.</p>
+  <p id="offline-attendance-status" role="status" aria-live="polite"></p>
+  <p id="offline-attendance-legacy" role="alert"></p>
+  <section>
+    <h2>Clock in / out</h2>
+    <form id="offline-clock-form">
+      <button name="clockin" value="1">Clock In</button>
+      <button name="clockout" value="1">Clock Out</button>
+    </form>
+  </section>
+  <section>
+    <h2>Attendance Correction</h2>
+    <form id="offline-correction-form">
+      <label>Date <input name="correction_date" type="date" required></label>
+      <label>Requested Clock In <input name="requested_clock_in" type="datetime-local" required></label>
+      <label>Requested Clock Out <input name="requested_clock_out" type="datetime-local"></label>
+      <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
+      <button type="submit">Save Correction for Sync</button>
+    </form>
+  </section>
+  <section>
+    <h2>Waiting to Sync</h2>
+    <ul id="offline-attendance-queue"></ul>
+    <button id="offline-retry" type="button">Retry Sync</button>
+    <p><a href="/dashboard_staff">Open online dashboard</a></p>
+  </section>
+</main>
+<script src="/static/attendance-offline.js"></script>
+<script src="/static/attendance-offline-page.js"></script>
+</body>
+</html>

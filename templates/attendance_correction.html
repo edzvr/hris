@@ -13,7 +13,11 @@
         input, textarea, button { padding: 10px; font: inherit; }
         textarea { min-height: 90px; }
         button { background: #1976d2; color: #fff; border: 0; cursor: pointer; }
-        table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+        .notice { margin: 14px 0; padding: 14px; border: 1px solid; border-radius: 8px; font-weight: 700; line-height: 1.5; }
+        .notice-success { color: #14532d; background: #dcfce7; border-color: #86cfa1; }
+        .notice-danger, .notice-warning { color: #8a231c; background: #fff1ef; border-color: #e6aaa3; }
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; min-width: 700px; border-collapse: collapse; margin-top: 12px; }
         th, td { border: 1px solid #d8e0dc; padding: 9px; text-align: left; }
         th { background: #789fc7; color: #fff; }
         @media (max-width: 650px) { .grid { grid-template-columns: 1fr; } }
@@ -26,21 +30,35 @@
         <p>After Admin approval, salary updates automatically for the current draft or latest completed cutoff.
             Other unresolved attendance or requests must be settled first. Older finalized payroll needs separate Admin review.
             Download a new payslip after a finalized salary is updated.</p>
+        <p>Complete the date, requested clock-in and reason. Add the requested clock-out if it needs correction.
+            The requested date and times must match. An offline request stays on this phone until a successful sync confirms submission.</p>
         {% with messages = get_flashed_messages(with_categories=true) %}
-            {% for category, message in messages %}<p>{{ message }}</p>{% endfor %}
+            {% for category, message in messages %}
+            <p class="notice notice-{{ category }}" role="{{ 'status' if category == 'success' else 'alert' }}">{{ message }}</p>
+            {% endfor %}
         {% endwith %}
-        <form method="POST">
+        <p id="correction-warning" class="notice notice-warning" role="alert" hidden></p>
+        <p id="offline-attendance-status" class="notice" role="status" aria-live="polite"></p>
+        <p id="offline-attendance-legacy" role="alert"></p>
+        <form method="POST" id="correction-form">
             <div class="grid">
                 <label>Date<input type="date" name="correction_date" value="{{ selected_correction_date.isoformat() if selected_correction_date else '' }}" required></label>
                 <label>Requested Clock In<input type="datetime-local" name="requested_clock_in" required></label>
                 <label>Requested Clock Out<input type="datetime-local" name="requested_clock_out"></label>
             </div>
-            <label style="margin-top:12px;">Reason<textarea name="reason" required placeholder="Explain why the attendance needs correction"></textarea></label>
+            <label style="margin-top:12px;">Reason (required)<textarea name="reason" required maxlength="500" placeholder="Explain why the attendance needs correction"></textarea></label>
             <button type="submit" style="margin-top:12px;">Submit for Admin Review</button>
         </form>
+        <details>
+            <summary>Entries waiting to sync</summary>
+            <p id="offline-attendance-readiness" role="status"></p>
+            <ul id="offline-attendance-queue"></ul>
+            <button type="button" id="offline-retry">Retry sync</button>
+        </details>
     </main>
     <section class="card">
         <h2>My Correction Requests</h2>
+        <div class="table-wrap">
         <table>
             <tr><th>Date</th><th>Requested In</th><th>Requested Out</th><th>Reason</th><th>Status</th><th>Admin Note</th></tr>
             {% for item in correction_requests %}
@@ -56,7 +74,52 @@
             <tr><td colspan="6">No correction requests yet.</td></tr>
             {% endfor %}
         </table>
+        </div>
         <p><a href="{{ url_for('dashboard_staff') }}">Back to Staff Dashboard</a></p>
     </section>
+    <script src="{{ url_for('static', filename='attendance-offline.js') }}"></script>
+    <script>
+        const correctionForm = document.getElementById('correction-form');
+        const correctionReason = correctionForm.elements.reason;
+        const correctionWarning = document.getElementById('correction-warning');
+        function validateReason() {
+            correctionReason.setCustomValidity(
+                correctionReason.value.trim() ? '' : 'Please enter a reason.'
+            );
+        }
+        validateReason();
+        correctionReason.addEventListener('input', validateReason);
+        correctionForm.addEventListener('invalid', () => {
+            correctionWarning.textContent = 'Application not submitted. Complete the required date, clock-in and reason.';
+            correctionWarning.hidden = false;
+        }, true);
+        correctionForm.addEventListener('submit', event => {
+            event.preventDefault();
+            const data = Object.fromEntries(new FormData(correctionForm));
+            if (!data.reason.trim() || data.requested_clock_in.slice(0, 10) !== data.correction_date ||
+                (data.requested_clock_out && (data.requested_clock_out.slice(0, 10) !== data.correction_date ||
+                    data.requested_clock_out <= data.requested_clock_in))) {
+                correctionWarning.textContent = 'Application not submitted. Check the reason, dates and corrected times.';
+                correctionWarning.hidden = false;
+                return;
+            }
+            try {
+                window.HrisOfflineAttendance.submit('correction', data);
+                correctionWarning.hidden = true;
+                correctionForm.reset();
+                validateReason();
+            } catch (error) {
+                correctionWarning.textContent = 'Could not save on this phone: ' + error.message;
+                correctionWarning.hidden = false;
+            }
+        });
+        document.getElementById('offline-retry').addEventListener('click', window.HrisOfflineAttendance.sync);
+        window.addEventListener('hris-attendance-synced', event => {
+            if (event.detail.kind === 'correction') {
+                document.getElementById('offline-attendance-status').textContent = event.detail.result.message;
+            }
+        });
+        window.HrisOfflineAttendance.configure({{ current_user.id|tojson }}, {{ current_user.full_name()|tojson }});
+    </script>
 </body>
 </html>

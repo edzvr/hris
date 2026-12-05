@@ -308,6 +308,15 @@
         <button type="submit" name="clockin" class="btn btn-green">🟢 Clock In</button>
         <button type="submit" name="clockout" class="btn btn-red">🔴 Clock Out</button>
       </form>
+      <div id="offline-attendance-status" role="status" aria-live="polite"></div>
+      <p id="offline-attendance-legacy" role="alert"></p>
+      <details>
+        <summary>Offline attendance queue</summary>
+        <p id="offline-attendance-readiness" role="status"></p>
+        <ul id="offline-attendance-queue"></ul>
+        <button type="button" id="offline-retry">Retry sync</button>
+        <a href="{{ url_for('static', filename='attendance-offline.html') }}">Open offline attendance and correction</a>
+      </details>
       <div class="time-hub" id="timeHub" data-mode="time">
         <div role="button" tabindex="0" class="clock-strip" id="clockRing" aria-label="Tap to switch between current time and worked hours">
           <span class="strip-time">
@@ -553,6 +562,7 @@
     </div>
 
     </details>
+<script src="{{ url_for('static', filename='attendance-offline.js') }}"></script>
 <script>
     // Real-time Clock
     const TARGET_HOURS = 8;
@@ -904,93 +914,40 @@
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  // AJAX submit for attendance form to show real-time success message without navigation
   const attendanceForm = document.getElementById('attendanceForm');
   if (attendanceForm) {
-    attendanceForm.addEventListener('submit', async function (e) {
+    attendanceForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      const form = this;
-      const apiUrl = form.dataset.api || form.action;
-      const btnIn = form.querySelector('button[name="clockin"]');
-      const btnOut = form.querySelector('button[name="clockout"]');
-      if (btnIn) btnIn.disabled = true;
-      if (btnOut) btnOut.disabled = true;
-
       try {
-        const formData = new FormData(form);
-        const clickedButton = e.submitter;
-        if (clickedButton && clickedButton.name) {
-          formData.append(clickedButton.name, clickedButton.value || '1');
-        }
-        formData.append('event_time', new Date().toISOString());
-        const res = await fetch(apiUrl, { method: 'POST', body: formData, headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-        const data = await res.json();
-        const color = data.status === 'success' ? '#27ae60' : data.status === 'warning' ? '#f39c12' : '#e74c3c';
-        showAttendanceMessage(data.message || 'Success', color);
-        if (data.status === 'success' && attendanceState) {
-          attendanceState.dataset.clockedIn = data.clocked_in ? 'true' : 'false';
-          attendanceState.dataset.clockIn = data.clock_in || '';
-          attendanceState.dataset.workedHours = data.worked_hours || 0;
-          updateHoursWorked();
-          if (navigator.vibrate) navigator.vibrate(data.clocked_in ? [40, 60, 40] : 80);
-          timeHub.classList.remove('pulse');
-          void timeHub.offsetWidth;
-          timeHub.classList.add('pulse');
-          showMissingPunchReminder(data.missing_punches);
-        }
-      } catch (err) {
-        const clickedButton = e.submitter;
-        if (!navigator.onLine && clickedButton && clickedButton.name) {
-          const queue = JSON.parse(localStorage.getItem('hrisAttendanceQueue') || '[]');
-          queue.push({ action: clickedButton.name, event_time: new Date().toISOString() });
-          localStorage.setItem('hrisAttendanceQueue', JSON.stringify(queue));
-          if (attendanceState) {
-            attendanceState.dataset.clockedIn = clickedButton.name === 'clockin' ? 'true' : 'false';
-            if (clickedButton.name === 'clockin') {
-              attendanceState.dataset.clockIn = new Date().toISOString();
-            }
-            updateHoursWorked();
-          }
-          showAttendanceMessage('Saved offline. It will sync when internet returns.', '#f39c12');
-        } else {
-          showAttendanceMessage('❌ Error performing action', '#e74c3c');
-        }
-      } finally {
-        if (btnIn) btnIn.disabled = false;
-        if (btnOut) btnOut.disabled = false;
+        const data = { event_time: new Date().toISOString() };
+        data[e.submitter.name] = '1';
+        window.HrisOfflineAttendance.submit('attendance', data);
+        showAttendanceMessage('Saved on this phone. This punch is provisional until the server confirms it.', '#f39c12');
+      } catch (error) {
+        showAttendanceMessage('Could not save attendance on this phone: ' + error.message, '#e74c3c');
       }
     });
   }
-
-  async function syncOfflineAttendance() {
-    const queued = JSON.parse(localStorage.getItem('hrisAttendanceQueue') || '[]');
-    if (!navigator.onLine || !queued.length || !attendanceForm) return;
-    const remaining = [];
-    for (const item of queued) {
-      const formData = new FormData();
-      formData.append(item.action, '1');
-      formData.append('event_time', item.event_time);
-      try {
-        const response = await fetch(attendanceForm.dataset.api, {
-          method: 'POST',
-          body: formData,
-          headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        if (!response.ok) throw new Error('Sync failed');
-      } catch (error) {
-        remaining.push(item);
-        break;
-      }
+  window.addEventListener('hris-attendance-synced', function (event) {
+    if (event.detail.kind !== 'attendance') return;
+    const data = event.detail.result;
+    const manilaDate = value => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(value);
+    const eventDate = manilaDate(new Date(event.detail.data.event_time));
+    if (eventDate !== manilaDate(new Date())) {
+      showAttendanceMessage('Attendance for ' + eventDate + ' synced. Today’s status is unchanged.', '#27ae60');
+      return;
     }
-    localStorage.setItem('hrisAttendanceQueue', JSON.stringify(remaining));
-    if (!remaining.length && queued.length) {
-      showAttendanceMessage('Offline attendance synced successfully.', '#27ae60');
-      window.location.reload();
-    }
-  }
-
-  window.addEventListener('online', syncOfflineAttendance);
-  syncOfflineAttendance();
+    showAttendanceMessage(data.message, '#27ae60');
+    attendanceState.dataset.clockedIn = data.clocked_in ? 'true' : 'false';
+    attendanceState.dataset.clockIn = data.clock_in || '';
+    attendanceState.dataset.workedHours = data.worked_hours || 0;
+    updateHoursWorked();
+    showMissingPunchReminder(data.missing_punches);
+  });
+  document.getElementById('offline-retry').addEventListener('click', window.HrisOfflineAttendance.sync);
+  window.HrisOfflineAttendance.configure({{ current_user.id|tojson }}, {{ current_user.full_name()|tojson }});
 </script>
 
 <style>

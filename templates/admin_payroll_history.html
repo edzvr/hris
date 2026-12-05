@@ -7,38 +7,222 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='employee_records.css') }}">
     <style>
-        body { font-family: Arial, sans-serif; background: #f4f7f6; padding: 20px; }
-        .section { background: #fff; padding: 20px; margin-bottom: 20px; border-radius: 8px; overflow-x: auto; }
-        table { width: 100%; min-width: 900px; border-collapse: collapse; }
-        th, td { border: 1px solid #ddd; padding: 9px; text-align: right; }
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 18px; color: #183044; background: #f2f6f8; font: 14px "Segoe UI", Arial, sans-serif; }
+        main { max-width: 1440px; margin: 0 auto; }
+        .section { background: #fff; padding: 18px; margin-bottom: 14px; border: 1px solid #dce5eb; border-radius: 12px; }
+        h1, h2, h3 { color: #183044; }
+        h1 { margin: 0; font-size: clamp(24px, 4vw, 32px); }
+        h2 { margin: 0 0 8px; font-size: 20px; }
+        .muted, .section-intro { color: #5d7080; line-height: 1.5; }
+        .filter-form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+        .filter-form label { display: grid; gap: 5px; font-weight: 600; }
+        select { min-height: 40px; padding: 7px 10px; border: 1px solid #b9c9d4; border-radius: 7px; background: #fff; font: inherit; }
+        button, .btn { display: inline-block; padding: 9px 13px; border: 0; border-radius: 7px; background: #176b9a; color: #fff; text-decoration: none; cursor: pointer; font: 600 13px "Segoe UI", Arial, sans-serif; }
+        .btn:hover, button:hover { background: #11577f; color: #fff; }
+        .funding-card { position: relative; overflow: hidden; color: #fff; background: linear-gradient(120deg, #123f59, #167a76); border: 0; box-shadow: 0 12px 26px rgba(18, 63, 89, .16); }
+        .funding-card::after { position: absolute; right: -54px; top: -90px; width: 240px; height: 240px; content: ""; border: 1px solid rgba(255,255,255,.17); border-radius: 50%; box-shadow: 0 0 0 28px rgba(255,255,255,.05), 0 0 0 58px rgba(255,255,255,.04); pointer-events: none; }
+        .funding-card h2, .funding-card .muted { color: #e2f1f3; }
+        .eyebrow { margin: 0 0 5px; color: #b6e4df; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+        .funding-amount { display: block; margin: 8px 0; font-size: clamp(30px, 6vw, 50px); font-weight: 800; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+        .funding-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .status-pill { display: inline-block; padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.16); font-size: 12px; font-weight: 700; }
+        .metric-grid, .company-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; }
+        .metric-card, .company-card { min-width: 0; padding: 12px; border: 1px solid #dce5eb; border-radius: 9px; background: #fff; }
+        .metric-card span, .company-card span { display: block; color: #5d7080; font-size: 12px; }
+        .metric-card strong, .company-card strong { display: block; margin-top: 5px; color: #183044; font-size: 18px; font-variant-numeric: tabular-nums; }
+        .company-card { border-top: 3px solid #16877f; }
+        .table-wrap { width: 100%; overflow-x: auto; }
+        table { width: 100%; min-width: 760px; border-collapse: collapse; }
+        th, td { border-bottom: 1px solid #e1e8ed; padding: 9px 10px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
-        th { background: #1976d2; color: #fff; }
-        button, .btn { display: inline-block; padding: 8px 12px; margin: 4px; border: 0; border-radius: 4px; text-decoration: none; }
-        button { background: #1976d2; color: #fff; cursor: pointer; }
-        .btn { background: #1976d2; color: #fff; }
+        th { position: sticky; top: 0; z-index: 1; background: #eaf2f6; color: #24465b; font-size: 12px; }
+        tbody tr:hover { background: #f5f9fb; }
+        .change-up { color: #a33a32; font-weight: 700; }
+        .change-down { color: #167348; font-weight: 700; }
+        .change-flat { color: #5d7080; }
+        .report-details { border: 1px solid #dce5eb; border-radius: 9px; background: #fff; }
+        .report-details summary { padding: 12px; color: #176b9a; font-weight: 700; cursor: pointer; }
+        .report-details .details-content { padding: 0 12px 12px; }
         .payslip-latest { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; background: #eef5fc; border-radius: 8px; font-size: 14px; }
         .payslip-list { list-style: none; margin: 8px 0 0; padding: 0; }
         .payslip-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid #e5e7eb; }
         .payslip-list small { display: block; color: #64748b; margin-top: 3px; }
         .payslip-actions { display: flex; gap: 6px; }
         .payslip-actions .btn { margin: 0; }
+        .employee-records { max-width: 1440px; margin: 0 auto; }
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+        @media (max-width: 640px) { body { padding: 10px; } .section { padding: 13px; } .payslip-actions { width: 100%; } .payslip-actions .btn { flex: 1; text-align: center; } }
     </style>
 </head>
 <body>
-    <main class="section">
-        <h1>Payroll History</h1>
-        <p>Review payroll records across employees and cutoffs. Finalized records have an available payslip.</p>
-        <form method="get">
-            <label for="year">Filter by year:</label>
+    <main>
+        <section class="section">
+            <h1>Payroll History</h1>
+            <p class="section-intro">Compare payroll by cutoff, company, employee, month, and year. Finalized figures are actual payroll; drafts are estimates until approved and finalized.</p>
+            <p class="muted">The year filter applies to the reports below. Select All years to see the complete history.</p>
+            <form method="get" class="filter-form">
+            <label for="year">Payroll year:
             <select id="year" name="year">
                 <option value="">All years</option>
                 {% for year in years %}
                 <option value="{{ year }}" {% if selected_year == year|int %}selected{% endif %}>{{ year }}</option>
                 {% endfor %}
             </select>
-            <button type="submit">View History</button>
-        </form>
+            </label>
+            <button type="submit">Apply Filter</button>
+            </form>
+        </section>
+
+        {% if latest_cutoff_start %}
+        <section class="section funding-card" aria-label="Payroll cash estimate">
+            <p class="eyebrow">Latest cutoff{% if selected_year %} in {{ selected_year }}{% endif %}</p>
+            <h2>Cash to prepare for staff pay</h2>
+            <p class="muted">{{ latest_cutoff_start.strftime('%b %d, %Y') }} to {{ latest_cutoff_end.strftime('%b %d, %Y') }}</p>
+            <span class="funding-amount">
+                <span aria-hidden="true">₱</span><span aria-hidden="true" data-count-up="{{ '%.2f'|format(current_totals.net) }}">{{ current_totals.net|currency }}</span>
+                <span class="sr-only">PHP {{ current_totals.net|currency }}</span>
+            </span>
+            <div class="funding-meta">
+                <span class="status-pill">{% if current_totals.draft_count %}Estimate{% else %}Finalized{% endif %}</span>
+                <span>{{ current_totals.finalized_count }} finalized · {{ current_totals.draft_count }} draft record(s)</span>
+            </div>
+            <p class="muted">Uses recorded net pay (take-home pay), not employer contributions. Draft records are estimates and may change before finalization.</p>
+        </section>
+
+        <section class="section">
+            <h2>Latest cutoff snapshot</h2>
+            <p class="section-intro">
+                {% if previous_cutoff_start %}Compared with previous cutoff starting {{ previous_cutoff_start.strftime('%b %d, %Y') }}.{% else %}No previous cutoff is available for comparison.{% endif %}
+                Gross and deductions include draft records; finalized and draft net pay are separated below.
+            </p>
+            <div class="metric-grid">
+                <div class="metric-card"><span>Gross pay · latest, incl. drafts</span><strong>₱{{ current_totals.gross|currency }}</strong></div>
+                <div class="metric-card"><span>Deductions · latest, incl. drafts</span><strong>₱{{ current_totals.deductions|currency }}</strong></div>
+                <div class="metric-card"><span>Finalized net · latest</span><strong>₱{{ current_totals.finalized_net|currency }}</strong></div>
+                <div class="metric-card"><span>Draft net estimate · latest</span><strong>₱{{ current_totals.draft_net|currency }}</strong></div>
+            </div>
+            <h3>By company</h3>
+            <div class="company-grid">
+                {% for row in company_comparison %}
+                <article class="company-card">
+                    <span>{{ row.company }}</span>
+                    <strong>₱{{ row.current.net|currency }}</strong>
+                    <span>Latest cutoff net pay · {{ row.current.finalized_count }} finalized / {{ row.current.draft_count }} draft</span>
+                    {% if previous_cutoff_start %}
+                    <span style="margin-top:8px;">Previous: ₱{{ row.previous.net|currency }}</span>
+                    {% set company_change = row.current.net - row.previous.net %}
+                    <span>Change: {{ '+' if company_change > 0 else ('-' if company_change < 0 else '') }}₱{{ company_change|abs|currency }}</span>
+                    {% endif %}
+                </article>
+                {% else %}
+                <p>No payroll records are available for this cutoff.</p>
+                {% endfor %}
+            </div>
+        </section>
+
+        <section class="section">
+            <h2>Per-employee cutoff comparison</h2>
+            <p class="section-intro">Net pay compares the latest cutoff with the previous available cutoff. A missing record is shown as a dash; changes are not treated as an error or approval decision.</p>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Company</th><th>Employee</th><th>Previous net</th><th>Latest net</th><th>Change</th><th>Latest status</th></tr></thead>
+                    <tbody>
+                    {% for row in staff_comparison %}
+                    <tr>
+                        <td>{{ row.company }}</td>
+                        <td>{{ row.employee.full_name() }}</td>
+                        <td>{% if row.previous_exists %}₱{{ row.previous.net|currency }}{% else %}&mdash;{% endif %}</td>
+                        <td>{% if row.current_exists %}₱{{ row.current.net|currency }}{% else %}&mdash;{% endif %}</td>
+                        <td>
+                            {% if row.change is not none %}
+                            <span class="{{ 'change-up' if row.change > 0 else ('change-down' if row.change < 0 else 'change-flat') }}">
+                                {{ '+' if row.change > 0 else ('-' if row.change < 0 else '') }}₱{{ row.change|abs|currency }}
+                            </span>
+                            {% else %}&mdash;{% endif %}
+                        </td>
+                        <td>
+                            {% if row.current_exists %}
+                                {{ 'Finalized' if row.current.finalized_count and not row.current.draft_count else ('Draft / mixed' if row.current.draft_count else 'Not finalized') }}
+                            {% else %}No current record{% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6">No current or previous payroll records found.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {% endif %}
+
+        <section class="section">
+            <h2>Monthly payroll totals</h2>
+            <p class="section-intro">Grouped by the month in which the Saturday cutoff starts. Draft amounts remain estimates.</p>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Year / month</th><th>Company</th><th>Payroll records</th><th>Finalized net</th><th>Draft net estimate</th><th>Gross pay incl. drafts</th></tr></thead>
+                    <tbody>
+                    {% for row in monthly_company_rows %}
+                    <tr>
+                        <td>{{ '%04d-%02d'|format(row.year, row.month) }}</td>
+                        <td>{{ row.company }}</td><td>{{ row.staff_count }}</td>
+                        <td>₱{{ row.finalized_net|currency }}</td>
+                        <td>₱{{ row.draft_net|currency }}</td>
+                        <td>₱{{ row.gross|currency }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6">No monthly payroll records for this selection.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="section">
+            <h2>Annual payroll totals</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Year</th><th>Company</th><th>Payroll records</th><th>Finalized net</th><th>Draft net estimate</th><th>Gross pay incl. drafts</th></tr></thead>
+                    <tbody>
+                    {% for row in yearly_company_rows %}
+                    <tr>
+                        <td>{{ row.year }}</td>
+                        <td>{{ row.company }}</td><td>{{ row.staff_count }}</td>
+                        <td>₱{{ row.finalized_net|currency }}</td>
+                        <td>₱{{ row.draft_net|currency }}</td>
+                        <td>₱{{ row.gross|currency }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6">No annual payroll records found.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <details class="section report-details">
+            <summary>Every cutoff by company</summary>
+            <div class="details-content table-wrap">
+                <table>
+                    <thead><tr><th>Cutoff</th><th>Company</th><th>Payroll records</th><th>Finalized</th><th>Drafts</th><th>Gross pay incl. drafts</th><th>Net pay actual / estimate</th></tr></thead>
+                    <tbody>
+                    {% for row in cutoff_company_rows %}
+                    <tr>
+                        <td>{{ row.start.strftime('%b %d') }}–{{ row.end.strftime('%b %d, %Y') }}</td>
+                        <td>{{ row.company }}</td><td>{{ row.staff_count }}</td>
+                        <td>{{ row.finalized_count }}</td><td>{{ row.draft_count }}</td>
+                        <td>₱{{ row.gross|currency }}</td><td>₱{{ row.net|currency }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="7">No cutoff summaries found.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </details>
     </main>
+
     <section class="employee-records employee-list" aria-label="Employee payroll histories">
         {% for employee_id, employee_records in records|groupby('employee_id') %}
         {% set employee = employee_records[0].employee %}
@@ -91,5 +275,30 @@
         <a class="btn" href="{{ url_for('payroll_dashboard') }}">Back to Payroll Dashboard</a>
         <a class="btn" href="{{ url_for('dashboard_admin') }}">Back to Admin Dashboard</a>
     </p>
+    <script>
+        const currencyFormatter = new Intl.NumberFormat('en-PH', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        document.querySelectorAll('[data-count-up]').forEach(element => {
+            const target = Number(element.dataset.countUp);
+            if (!Number.isFinite(target)) return;
+            if (reduceMotion) {
+                element.textContent = currencyFormatter.format(target);
+                return;
+            }
+            const duration = 850;
+            let startedAt;
+            const step = timestamp => {
+                if (startedAt === undefined) startedAt = timestamp;
+                const progress = Math.min((timestamp - startedAt) / duration, 1);
+                const eased = 1 - Math.pow(1 - progress, 3);
+                element.textContent = currencyFormatter.format(target * eased);
+                if (progress < 1) requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+        });
+    </script>
 </body>
 </html>

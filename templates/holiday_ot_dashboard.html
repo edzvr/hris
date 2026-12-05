@@ -113,6 +113,7 @@
 
         <section class="table-wrap ot-applications" aria-labelledby="ot-applications">
         <h3 id="ot-applications">Employee OT Applications</h3>
+        <p>Requested hours show the submitted time range, not necessarily payable OT. Select the pending requests to approve or reject, or use the individual buttons. Payroll applies its existing OT rules.</p>
         {% if pending_ids %}
         <form id="bulk-ot-form" method="POST" action="{{ url_for('decide_ot_applications_bulk') }}">
             <input type="hidden" name="cutoff_start" value="{{ cutoff_start }}">
@@ -133,7 +134,7 @@
         </form>
         {% endif %}
         <table>
-            <tr><th>Select</th><th>Employee</th><th>Date</th><th>Requested Time</th><th>Reason</th><th>Status</th><th>Action</th></tr>
+            <tr><th>Select</th><th>Employee</th><th>Date</th><th>Requested Time</th><th>Requested OT Hours</th><th>Reason</th><th>Status</th><th>Action</th></tr>
             {% for application in applications %}
             <tr>
                 <td>
@@ -146,6 +147,7 @@
                 <td>{{ application.employee.first_name }} {{ application.employee.last_name }}</td>
                 <td>{{ application.ot_date }}</td>
                 <td>{{ application.start_time.strftime('%H:%M') }} - {{ application.end_time.strftime('%H:%M') }}</td>
+                <td><strong>{{ application|requested_ot_duration }}</strong></td>
                 <td>{{ application.reason }}</td>
                 <td>{{ application.status }}</td>
                 <td>
@@ -171,7 +173,7 @@
                 </td>
             </tr>
             {% else %}
-            <tr><td colspan="7">No OT applications yet.</td></tr>
+            <tr><td colspan="8">No OT applications yet.</td></tr>
             {% endfor %}
         </table>
         </section>
@@ -228,6 +230,7 @@
                     {% for application in row.pending_applications %}
                     <div>
                         {{ application.start_time.strftime('%H:%M') }} - {{ application.end_time.strftime('%H:%M') }}<br>
+                        Requested OT: {{ application|requested_ot_duration }}<br>
                         {{ application.reason }}<br>
                         {{ application_actions(application) }}
                     </div>

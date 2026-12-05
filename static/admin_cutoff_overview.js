@@ -25,8 +25,24 @@
     status.addEventListener('change', filterEmployees);
     buttons.forEach(function (button) {
         button.addEventListener('click', function () {
+            search.value = '';
             status.value = button.dataset.cutoffFilter;
             filterEmployees();
+            if (status.value === 'missing-out') {
+                const details = root.querySelector('#cutoff-missing-out-details');
+                details.open = true;
+                details.querySelector('summary').focus();
+                details.scrollIntoView({ block: 'start' });
+                return;
+            }
+            if (status.value === 'requests' || status.value === 'attention') {
+                cards.filter(function (card) { return !card.hidden; }).forEach(function (card) {
+                    card.querySelector('.cutoff-employee-details').open = true;
+                });
+            }
+            const results = root.querySelector('#cutoff-results');
+            results.focus({ preventScroll: true });
+            results.scrollIntoView({ block: 'start' });
         });
     });
     filterEmployees();

@@ -13,7 +13,8 @@
         .actions { display: flex; gap: 10px; margin-top: 20px; }
         .btn { border: 0; border-radius: 6px; padding: 10px 16px; background: #1976d2; color: white; text-decoration: none; cursor: pointer; }
         .btn-secondary { background: #68737d; }
-        table { width: 100%; margin-top: 28px; border-collapse: collapse; }
+        .table-wrap { width: 100%; overflow-x: auto; }
+        table { width: 100%; min-width: 500px; margin-top: 10px; border-collapse: collapse; }
         th, td { padding: 9px; border-bottom: 1px solid #ddd; text-align: left; }
     </style>
 </head>
@@ -42,21 +43,25 @@
         </form>
 
         <h3>My OT Applications</h3>
+        <p>Requested hours are the submitted time range; payable OT follows payroll rules.</p>
+        <div class="table-wrap">
         <table>
-            <thead><tr><th>Date</th><th>Schedule</th><th>Status</th><th>Reason</th></tr></thead>
+            <thead><tr><th>Date</th><th>Schedule</th><th>Requested Hours</th><th>Status</th><th>Reason</th></tr></thead>
             <tbody>
             {% for application in applications %}
                 <tr>
                     <td>{{ application.ot_date }}</td>
                     <td>{{ application.start_time.strftime('%H:%M') }} - {{ application.end_time.strftime('%H:%M') }}</td>
+                    <td>{{ application|requested_ot_duration }}</td>
                     <td>{{ application.status }}</td>
                     <td>{{ application.reason }}</td>
                 </tr>
             {% else %}
-                <tr><td colspan="4">No OT applications yet.</td></tr>
+                <tr><td colspan="5">No OT applications yet.</td></tr>
             {% endfor %}
             </tbody>
         </table>
+        </div>
     </div>
 </body>
 </html>

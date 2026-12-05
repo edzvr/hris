@@ -1,4 +1,6 @@
 from datetime import date, datetime, time
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -182,3 +184,68 @@ def test_company_dashboard_overview_links_filters_empty_state_and_access(cutoff_
     with client.session_transaction() as session:
         session['_user_id'] = str(first_id)
     assert client.get('/dashboard_admin').status_code == 302
+
+
+def test_dashboard_pending_queues_link_to_correct_review_period(cutoff_people):
+    admin_id, first_id, second_id, exempt_id = cutoff_people
+    with app.app_context():
+        db.session.add_all([
+            OTApplication(employee_id=first_id, ot_date=date(2026, 9, 28), start_time=time(17),
+                          end_time=time(19), reason='Earlier OT', status='Pending'),
+            OTApplication(employee_id=second_id, ot_date=date(2026, 9, 28), start_time=time(17),
+                          end_time=time(19), reason='Other company', status='Pending'),
+            AttendanceCorrection(employee_id=second_id, correction_date=date(2026, 9, 28),
+                                 reason='Other company correction', status='Pending'),
+            LoanDeductionSkipRequest(employee_id=exempt_id, cutoff_start=START,
+                                     cutoff_end=date(2026, 10, 9), reason='Exempt staff request',
+                                     status='Pending'),
+        ])
+        db.session.commit()
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(admin_id)
+        session['_fresh'] = True
+    html = client.get('/dashboard_admin', query_string={
+        'company': 'Auto Expert', 'overview_cutoff': str(START),
+    }).get_data(as_text=True)
+    assert 'Attendance Corrections: 2 pending (all companies)' in html
+    assert 'OT Applications: 2 pending' in html
+    assert 'Loan Applications: 2 pending' in html
+    assert 'Loan Skip Requests: 2 pending' in html
+    assert 'Other company correction' in html
+    assert 'id="cutoff-results"' in html
+    assert 'aria-controls="cutoff-results"' in html
+
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.hrefs = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'a':
+                self.hrefs.append(dict(attrs).get('href', ''))
+
+    links = Links()
+    links.feed(html)
+    ot_links = [urlsplit(href) for href in links.hrefs if href.startswith('/holiday_overtime?')]
+    earlier = next(link for link in ot_links if parse_qs(link.query).get('cutoff_start') == ['2026-09-26'])
+    params = parse_qs(earlier.query)
+    assert params['company'] == ['Auto Expert']
+    assert params['employee_id'] == [str(first_id)]
+    assert params['status'] == ['Pending']
+    assert earlier.fragment == 'ot-applications'
+    ot_page = client.get(earlier.path + '?' + earlier.query).get_data(as_text=True)
+    assert 'Earlier OT' in ot_page
+    assert 'Other company' not in ot_page
+
+    skip_link = next(href for href in links.hrefs if href.startswith('/payroll-loan-review?cutoff_start=2026-10-03'))
+    skip_page = client.get(skip_link).get_data(as_text=True)
+    assert 'Emergency' in skip_page
+    assert 'Exempt staff request' in skip_page
+    assert 'Approve Skip' in skip_page
+    assert '/leave#leave-history' in links.hrefs
+    assert '/loan#pending-loan-applications' in links.hrefs
+    assert 'id="leave-history"' in client.get('/leave').get_data(as_text=True)
+    assert 'id="pending-loan-applications"' in client.get('/loan').get_data(as_text=True)
+    assert 'Other company correction' in client.get('/admin/attendance-corrections').get_data(as_text=True)

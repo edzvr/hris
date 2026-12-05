@@ -2,6 +2,7 @@
 import os, sys, random, logging, re, hashlib, csv, base64
 import secrets
 import json
+from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 import sqlite3
 import tempfile
@@ -16,6 +17,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from sqlalchemy import MetaData, create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import joinedload
 from flask_login import LoginManager, login_user, login_required, logout_user, current_user
 from pypdf import PdfReader, PdfWriter, Transformation
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -302,6 +304,8 @@ from models import (
     JobDescriptionOption,
     Attendance,
     AttendanceCorrection,
+    AttendanceRuleSettings,
+    AttendanceSyncEvent,
     AttendanceReconciliation,
     DailyRateHistory,
     Holiday,
@@ -5265,9 +5269,17 @@ def dashboard_admin():
         Employee.last_name != ''
     ).count()
 
-    pending_ot = scoped(OTApplication.query, OTApplication).filter(
+    pending_ot_applications = scoped(OTApplication.query, OTApplication).filter(
         db.func.lower(db.func.coalesce(OTApplication.status, 'pending')) == 'pending'
-    ).count()
+    ).order_by(OTApplication.ot_date, OTApplication.id).all()
+    pending_ot = len(pending_ot_applications)
+    pending_ot_links = [
+        {'application': item, 'cutoff_start': current_payroll_cutoff(item.ot_date)[0]}
+        for item in pending_ot_applications
+    ]
+    pending_loan_skips = scoped(LoanDeductionSkipRequest.query, LoanDeductionSkipRequest).filter_by(
+        status='Pending'
+    ).order_by(LoanDeductionSkipRequest.cutoff_start, LoanDeductionSkipRequest.id).all()
     pending_leaves = scoped(LeaveRequest.query, LeaveRequest).filter_by(status="Pending").count()
     pending_loans = scoped(Loan.query, Loan).filter_by(status="Pending").count()
     pending_evaluations = scoped(Evaluation.query, Evaluation).filter_by(approval_status='Pending').count()
@@ -5340,6 +5352,8 @@ def dashboard_admin():
         unread_count=unread_count,
         total_employees=total_employees,
         pending_ot=pending_ot,
+        pending_ot_links=pending_ot_links,
+        pending_loan_skips=pending_loan_skips,
         pending_leaves=pending_leaves,
         pending_loans=pending_loans,
         pending_evaluations=pending_evaluations,
@@ -6106,6 +6120,23 @@ def applied_overtime_hours(attendance, application):
     )
 
 
+def format_requested_ot_duration(application):
+    start = datetime.combine(application.ot_date, application.start_time)
+    end = datetime.combine(application.ot_date, application.end_time)
+    seconds = (end - start).total_seconds()
+    if seconds <= 0:
+        return 'Invalid time range'
+    hours, seconds = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(seconds, 60)
+    duration = f'{hours} hr {minutes:02d} min'
+    if seconds:
+        duration += f' {seconds:02d} sec'
+    return duration
+
+
+app.add_template_filter(format_requested_ot_duration, 'requested_ot_duration')
+
+
 def approved_application_overtime_hours(attendance, application):
     if attendance.date.weekday() != 6 or not is_trece_sunday(
         attendance.employee, attendance.date
@@ -6529,10 +6560,16 @@ def payroll_loan_review():
         Employee.company, Employee.last_name, Employee.first_name
     ).all()
     employee_ids = [employee.id for employee in employees]
-    skip_requests = LoanDeductionSkipRequest.query.filter(
+    skip_query = LoanDeductionSkipRequest.query.filter(
         LoanDeductionSkipRequest.cutoff_start == cutoff_start,
-        LoanDeductionSkipRequest.employee_id.in_(employee_ids),
-    ).order_by(LoanDeductionSkipRequest.created_at.desc()).all()
+    )
+    if can_manage_admin_payroll(current_user):
+        skip_query = skip_query.join(Employee, LoanDeductionSkipRequest.employee_id == Employee.id).filter(
+            Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        )
+    else:
+        skip_query = skip_query.filter(LoanDeductionSkipRequest.employee_id.in_(employee_ids))
+    skip_requests = skip_query.order_by(LoanDeductionSkipRequest.created_at.desc()).all()
     active_skip_by_employee = {
         item.employee_id: item for item in skip_requests
         if item.status in {'Pending', 'Approved'}
@@ -9793,6 +9830,67 @@ def correct_ot_application(application_id):
     ))
 
 
+def attendance_blocking_date(employee_id, event_date):
+    settings = db.session.get(AttendanceRuleSettings, 1)
+    if settings is None:
+        logger.warning('Attendance clock-in rule has no activation date')
+        return None
+    records = Attendance.query.filter(
+        Attendance.employee_id == employee_id,
+        Attendance.date >= settings.block_from_date,
+        Attendance.date < event_date,
+        db.or_(Attendance.clock_in.is_(None), Attendance.clock_out.is_(None)),
+        db.func.lower(db.func.coalesce(Attendance.status, '')) != 'absent',
+    ).order_by(Attendance.date).all()
+    if not records:
+        return None
+    submitted_dates = {
+        row.correction_date for row in AttendanceCorrection.query.filter(
+            AttendanceCorrection.employee_id == employee_id,
+            AttendanceCorrection.correction_date.in_([record.date for record in records]),
+            db.func.lower(AttendanceCorrection.status).in_(['pending', 'approved']),
+        ).all()
+    }
+    return next((record.date for record in records if record.date not in submitted_dates), None)
+
+
+def attendance_sync_receipt(kind, employee_id):
+    event_id = request.form.get('client_event_id', '')
+    if not event_id:
+        return None, None, None, None
+    try:
+        if str(UUID(event_id)) != event_id or request.form.get('client_employee_id') != str(employee_id):
+            raise ValueError
+    except (ValueError, AttributeError):
+        return None, None, jsonify(status='error', message='Invalid offline event or account.'), 400
+    if current_user.id != employee_id:
+        return None, None, jsonify(status='error', message='Sign in to the account that saved this event.'), 403
+    payload_hash = hashlib.sha256(
+        json.dumps(request.form.to_dict(flat=False), sort_keys=True).encode('utf-8')
+    ).hexdigest()
+    receipt = db.session.get(AttendanceSyncEvent, event_id)
+    if receipt:
+        if receipt.employee_id != employee_id or receipt.kind != kind or receipt.payload_hash != payload_hash:
+            return None, None, jsonify(status='error', message='Offline event does not match the saved receipt.'), 409
+        return None, None, jsonify(json.loads(receipt.response_json)), 200
+    return event_id, payload_hash, None, None
+
+
+def save_attendance_sync_receipt(event_id, payload_hash, kind, employee_id, result):
+    if event_id:
+        db.session.add(AttendanceSyncEvent(
+            id=event_id, employee_id=employee_id, kind=kind, payload_hash=payload_hash,
+            response_json=json.dumps(result),
+        ))
+
+
+@app.route('/service-worker.js')
+def attendance_service_worker():
+    response = app.send_static_file('service-worker.js')
+    response.headers['Cache-Control'] = 'no-cache'
+    return response
+
+
 @app.route('/attendance_action/<int:employee_id>', methods=['POST'])
 @login_required
 def attendance_action(employee_id):
@@ -9805,6 +9903,10 @@ def attendance_action(employee_id):
 
     lock_attendance_employee(employee_id)
     if "clockin" in request.form:
+        blocked_date = attendance_blocking_date(employee_id, event_now.date()) if 'staff' in current_user.role.lower() else None
+        if blocked_date:
+            flash(f'Submit an attendance correction for {blocked_date} before clocking in.', 'warning')
+            return redirect(url_for('attendance_correction', correction_date=blocked_date.isoformat()))
         day_logs = Attendance.query.filter_by(
             employee_id=employee_id,
             date=event_now.date()
@@ -9890,7 +9992,21 @@ def attendance_api(employee_id):
             return jsonify(status="error", message="❌ Access denied."), 403
 
         lock_attendance_employee(employee_id)
+        event_id, payload_hash, receipt_response, receipt_status = attendance_sync_receipt('attendance', employee_id)
+        if receipt_response:
+            return receipt_response, receipt_status
+        if event_id:
+            try:
+                datetime.fromisoformat(request.form.get('event_time', '').replace('Z', '+00:00'))
+            except ValueError:
+                return jsonify(status='error', message='Invalid offline event time.'), 400
         if "clockin" in request.form:
+            blocked_date = attendance_blocking_date(employee_id, event_now.date()) if 'staff' in current_user.role.lower() else None
+            if blocked_date:
+                return jsonify(
+                    status='warning', blocked_date=blocked_date.isoformat(),
+                    message=f'Submit an attendance correction for {blocked_date} before clocking in.',
+                ), 409
             day_logs = Attendance.query.filter_by(
                 employee_id=employee_id,
                 date=event_now.date()
@@ -9923,18 +10039,20 @@ def attendance_api(employee_id):
             log.status = attendance_status(event_now)
             if not day_logs:
                 db.session.add(log)
-            db.session.commit()
-            notify_attendance_event(emp, "clockin", event_now)
             worked_hours = max(
                 (datetime.now() - log.clock_in).total_seconds() / 3600,
                 0.0
             )
-            return jsonify(status="success", message="🟢 Clocked in successfully!",
-                           clocked_in=True, clock_in=log.clock_in.isoformat(),
-                           worked_hours=worked_hours,
-                           missing_punches=missing_punch_payload(
-                               missing_punch_alerts(employee_id, event_now.date(), before_today_only=True)
-                           ))
+            result = dict(status="success", message="🟢 Clocked in successfully!",
+                          clocked_in=True, clock_in=log.clock_in.isoformat(),
+                          worked_hours=worked_hours,
+                          missing_punches=missing_punch_payload(
+                              missing_punch_alerts(employee_id, event_now.date(), before_today_only=True)
+                          ))
+            save_attendance_sync_receipt(event_id, payload_hash, 'attendance', employee_id, result)
+            db.session.commit()
+            notify_attendance_event(emp, "clockin", event_now)
+            return jsonify(result)
 
         elif "clockout" in request.form:
             day_logs = Attendance.query.filter_by(
@@ -9955,14 +10073,18 @@ def attendance_api(employee_id):
                 else None
             )
             if log:
+                if event_now <= log.clock_in:
+                    return jsonify(status="warning", message="Clock-out must be later than clock-in."), 409
                 log.clock_out = event_now
                 log.hours = regular_attendance_hours(log)
                 apply_overtime_details(log)
                 resume_correction_payroll_updates(employee_id, log.date, log.date)
+                result = dict(status="success", message="🔴 Clocked out successfully!",
+                              clocked_in=False, clock_in="", worked_hours=log.hours)
+                save_attendance_sync_receipt(event_id, payload_hash, 'attendance', employee_id, result)
                 db.session.commit()
                 notify_attendance_event(emp, "clockout", event_now)
-                return jsonify(status="success", message="🔴 Clocked out successfully!",
-                               clocked_in=False, clock_in="", worked_hours=log.hours)
+                return jsonify(result)
             else:
                 return jsonify(status="warning", message="⚠️ No active clock-in found.")
 
@@ -10215,14 +10337,29 @@ def attendance_correction():
     if 'staff' not in current_user.role.lower():
         return redirect(url_for('dashboard_admin'))
     if request.method == 'POST':
+        def correction_reply(message, category, status_code=400, correction_date=None):
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(status='success' if category == 'success' else category, message=message), status_code
+            flash(message, category)
+            return redirect(url_for('attendance_correction', correction_date=correction_date))
+
+        reason = request.form.get('reason', '').strip()
+        if not reason or len(reason) > 500:
+            return correction_reply(
+                'Application not submitted. Enter a reason (up to 500 characters) '
+                'and complete the required fields.',
+                'danger',
+            )
         try:
             correction_date = datetime.strptime(request.form['correction_date'], '%Y-%m-%d').date()
             clock_in_value = request.form.get('requested_clock_in')
             clock_out_value = request.form.get('requested_clock_out')
             requested_clock_in = datetime.fromisoformat(clock_in_value) if clock_in_value else None
             requested_clock_out = datetime.fromisoformat(clock_out_value) if clock_out_value else None
-            reason = request.form.get('reason', '').strip()
             lock_attendance_employee(current_user.id)
+            event_id, payload_hash, receipt_response, receipt_status = attendance_sync_receipt('correction', current_user.id)
+            if receipt_response:
+                return receipt_response, receipt_status
             attendance_record = Attendance.query.filter_by(
                 employee_id=current_user.id,
                 date=correction_date,
@@ -10232,18 +10369,16 @@ def attendance_correction():
                 date=correction_date,
             ).all()
             if len(attendance_records) > 1:
-                flash(
-                    'Multiple attendance records exist for this date. '
+                return correction_reply(
+                    'Application not submitted. Multiple attendance records exist for this date. '
                     'Ask an admin to reconcile them before submitting a correction.',
                     'danger',
                 )
-                return redirect(url_for('attendance_correction'))
             effective_clock_in = requested_clock_in or (
                 attendance_record.clock_in if attendance_record else None
             )
             if (
-                not reason
-                or (not requested_clock_in and not requested_clock_out)
+                (not requested_clock_in and not requested_clock_out)
                 or not effective_clock_in
             ):
                 raise ValueError
@@ -10251,23 +10386,22 @@ def attendance_correction():
                 value is not None and value.date() != correction_date
                 for value in (requested_clock_in, requested_clock_out)
             ) or (requested_clock_out is not None and requested_clock_out <= effective_clock_in):
-                flash(
-                    'Clock in and clock out must be on the correction date, and clock out must be after clock in.',
-                    'danger',
+                return correction_reply(
+                    'Application not submitted. Clock in and clock out must be on the correction date, '
+                    'and clock out must be after clock in.',
+                    'danger', correction_date=correction_date.isoformat(),
                 )
-                return redirect(url_for('attendance_correction', correction_date=correction_date.isoformat()))
             existing_pending = AttendanceCorrection.query.filter(
                 AttendanceCorrection.employee_id == current_user.id,
                 AttendanceCorrection.correction_date == correction_date,
                 db.func.lower(db.func.coalesce(AttendanceCorrection.status, 'pending')) == 'pending',
             ).first()
             if existing_pending:
-                flash(
-                    'A pending attendance correction already exists for this date. '
-                    'Wait for admin review or reject the existing request before submitting another.',
-                    'warning',
+                return correction_reply(
+                    'Application not submitted. A pending attendance correction already exists '
+                    'for this date. Wait for admin review before submitting another.',
+                    'warning', 409,
                 )
-                return redirect(url_for('attendance_correction'))
             db.session.add(AttendanceCorrection(
                 employee_id=current_user.id,
                 correction_date=correction_date,
@@ -10277,12 +10411,20 @@ def attendance_correction():
                 attendance=attendance_record,
                 status='Pending',
             ))
+            message = 'Successfully submitted for admin review. Your attendance correction is now Pending.'
+            save_attendance_sync_receipt(
+                event_id, payload_hash, 'correction', current_user.id,
+                dict(status='success', message=message),
+            )
             db.session.commit()
-            flash('Attendance correction submitted for admin review.', 'success')
+            return correction_reply(message, 'success', 200)
         except (TypeError, ValueError, KeyError):
             db.session.rollback()
-            flash('Enter a date, at least one corrected time, and a reason. A clock-in time is required for the attendance record.', 'danger')
-        return redirect(url_for('attendance_correction'))
+            return correction_reply(
+                'Application not submitted. Complete the date and corrected time. '
+                'A clock-in time is required for the attendance record.',
+                'danger',
+            )
     requests = AttendanceCorrection.query.filter_by(
         employee_id=current_user.id
     ).order_by(AttendanceCorrection.created_at.desc()).all()
@@ -12281,7 +12423,6 @@ def admin_payroll_history():
         return 'Access denied', 403
 
     year_value = request.args.get('year', '').strip()
-    query = Payroll.query.join(Employee)
     selected_year = None
     if year_value:
         try:
@@ -12291,27 +12432,186 @@ def admin_payroll_history():
         except ValueError:
             flash('Select a valid payroll year.', 'danger')
             return redirect(url_for('admin_payroll_history'))
-        query = query.filter(extract('year', Payroll.cutoff_start) == selected_year)
 
-    records = query.order_by(
+    all_records = Payroll.query.join(Employee).options(
+        joinedload(Payroll.employee)
+    ).order_by(
         Payroll.cutoff_start.desc(),
         Employee.company,
         Employee.last_name,
         Employee.first_name,
     ).all()
-    years = [
-        row[0]
-        for row in db.session.query(extract('year', Payroll.cutoff_start).label('year'))
-        .distinct()
-        .order_by(extract('year', Payroll.cutoff_start).desc())
-        .all()
-        if row[0] is not None
+    records = [
+        record for record in all_records
+        if selected_year is None or record.cutoff_start.year == selected_year
     ]
+    years = sorted(
+        {record.cutoff_start.year for record in all_records if record.cutoff_start},
+        reverse=True,
+    )
+
+    def company_label(employee):
+        company = (employee.company or '').strip()
+        if company.casefold().startswith('trece'):
+            return 'Trece-Uno'
+        if company.casefold().startswith('auto'):
+            return 'Auto Expert'
+        return company or 'Unassigned'
+
+    def empty_totals():
+        return {
+            'gross': 0.0, 'deductions': 0.0, 'net': 0.0,
+            'finalized_net': 0.0, 'draft_net': 0.0,
+            'finalized_count': 0, 'draft_count': 0, 'staff_count': 0,
+        }
+
+    def add_record(totals, record):
+        totals['gross'] += float(record.gross_income or 0)
+        totals['deductions'] += float(record.total_deductions or 0)
+        totals['net'] += float(record.net_pay or 0)
+        if record.is_paid:
+            totals['finalized_net'] += float(record.net_pay or 0)
+            totals['finalized_count'] += 1
+        else:
+            totals['draft_net'] += float(record.net_pay or 0)
+            totals['draft_count'] += 1
+        totals['staff_count'] += 1
+
+    def summarize(rows):
+        totals = empty_totals()
+        for record in rows:
+            add_record(totals, record)
+        return totals
+
+    all_cutoffs = sorted(
+        {record.cutoff_start for record in records if record.cutoff_start},
+        reverse=True,
+    )
+    latest_cutoff_start = all_cutoffs[0] if all_cutoffs else None
+    previous_cutoff_start = next(
+        (
+            cutoff for cutoff in sorted(
+                {record.cutoff_start for record in all_records if record.cutoff_start},
+                reverse=True,
+            )
+            if latest_cutoff_start and cutoff < latest_cutoff_start
+        ),
+        None,
+    )
+    current_cutoff_records = [
+        record for record in all_records
+        if latest_cutoff_start and record.cutoff_start == latest_cutoff_start
+    ]
+    previous_cutoff_records = [
+        record for record in all_records
+        if previous_cutoff_start and record.cutoff_start == previous_cutoff_start
+    ]
+    current_totals = summarize(current_cutoff_records)
+
+    cutoff_company_totals = {}
+    monthly_company_totals = {}
+    yearly_company_totals = {}
+    for record in records:
+        company = company_label(record.employee)
+        cutoff_key = (record.cutoff_start, record.cutoff_end, company)
+        month_key = (record.cutoff_start.year, record.cutoff_start.month, company)
+        year_key = (record.cutoff_start.year, company)
+        for bucket, key in (
+            (cutoff_company_totals, cutoff_key),
+            (monthly_company_totals, month_key),
+            (yearly_company_totals, year_key),
+        ):
+            add_record(bucket.setdefault(key, empty_totals()), record)
+
+    cutoff_company_rows = [
+        {'start': key[0], 'end': key[1], 'company': key[2], **totals}
+        for key, totals in sorted(
+            cutoff_company_totals.items(), key=lambda item: (item[0][0], item[0][2]),
+            reverse=True,
+        )
+    ]
+    monthly_company_rows = [
+        {'year': key[0], 'month': key[1], 'company': key[2], **totals}
+        for key, totals in sorted(monthly_company_totals.items(), reverse=True)
+    ]
+    yearly_company_rows = [
+        {'year': key[0], 'company': key[1], **totals}
+        for key, totals in sorted(yearly_company_totals.items(), reverse=True)
+    ]
+
+    companies = sorted({
+        company_label(record.employee)
+        for record in current_cutoff_records + previous_cutoff_records
+    })
+    company_comparison = [
+        {
+            'company': company,
+            'current': summarize([
+                record for record in current_cutoff_records
+                if company_label(record.employee) == company
+            ]),
+            'previous': summarize([
+                record for record in previous_cutoff_records
+                if company_label(record.employee) == company
+            ]),
+        }
+        for company in companies
+    ]
+
+    staff_comparison_map = {}
+    for period_name, period_records in (
+        ('current', current_cutoff_records),
+        ('previous', previous_cutoff_records),
+    ):
+        for record in period_records:
+            staff_row = staff_comparison_map.setdefault(
+                record.employee_id,
+                {
+                    'employee': record.employee,
+                    'current_records': [],
+                    'previous_records': [],
+                },
+            )
+            staff_row[f'{period_name}_records'].append(record)
+    staff_comparison = []
+    for staff_row in staff_comparison_map.values():
+        current_staff_totals = summarize(staff_row['current_records'])
+        previous_staff_totals = summarize(staff_row['previous_records'])
+        if staff_row['current_records'] and staff_row['previous_records']:
+            change = current_staff_totals['net'] - previous_staff_totals['net']
+        else:
+            change = None
+        staff_comparison.append({
+            'employee': staff_row['employee'],
+            'company': company_label(staff_row['employee']),
+            'current': current_staff_totals,
+            'previous': previous_staff_totals,
+            'change': change,
+            'current_exists': bool(staff_row['current_records']),
+            'previous_exists': bool(staff_row['previous_records']),
+        })
+    staff_comparison.sort(key=lambda row: (
+        row['company'],
+        row['employee'].last_name or '',
+        row['employee'].first_name or '',
+    ))
+
     return render_template(
         'admin_payroll_history.html',
         records=records,
         years=years,
         selected_year=selected_year,
+        latest_cutoff_start=latest_cutoff_start,
+        previous_cutoff_start=previous_cutoff_start,
+        latest_cutoff_end=(
+            current_cutoff_records[0].cutoff_end if current_cutoff_records else None
+        ),
+        current_totals=current_totals,
+        company_comparison=company_comparison,
+        staff_comparison=staff_comparison,
+        cutoff_company_rows=cutoff_company_rows,
+        monthly_company_rows=monthly_company_rows,
+        yearly_company_rows=yearly_company_rows,
     )
 
 
