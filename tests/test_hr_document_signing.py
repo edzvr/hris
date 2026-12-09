@@ -6,6 +6,7 @@ from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
 
+from flask import render_template
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -69,6 +70,37 @@ def assert_loan_pdf_vertical_margins(reader):
                 assert image_matrix[5] >= 72
                 qr_found = True
     assert qr_found
+
+
+def test_document_records_are_grouped_by_type_without_losing_actions():
+    employee = Employee(first_name='Test', last_name='Staff')
+    documents = [
+        HRDocument(id=1, employee=employee, document_type='Memo', subject='New memo', status='Issued'),
+        HRDocument(id=2, employee=employee, document_type='Contract', subject='Contract record', status='Issued'),
+        HRDocument(id=3, employee=employee, document_type='Memo', subject='Older memo', status='Issued'),
+    ]
+    with app.test_request_context('/hr-documents'):
+        html = render_template(
+            'hr_documents.html', documents=documents, archived_documents=[],
+            employees=[], liabilities=[], document_types=HR_DOCUMENT_TYPES, is_admin=True,
+            hr_document_csrf='test', draft_bodies={}, signature_statements={},
+        )
+        empty_html = render_template(
+            'hr_documents.html', documents=[], archived_documents=[],
+            employees=[], liabilities=[], document_types=HR_DOCUMENT_TYPES, is_admin=True,
+            hr_document_csrf='test', draft_bodies={}, signature_statements={},
+        )
+
+    groups = html.split('<section class="document-group">')[1:]
+    assert len(groups) == 2
+    assert '<h3>Contract (1)</h3>' in groups[0]
+    assert 'Contract record' in groups[0] and 'New memo' not in groups[0]
+    assert '<h3>Memo (2)</h3>' in groups[1]
+    assert groups[1].index('New memo') < groups[1].index('Older memo')
+    for document_id in (1, 2, 3):
+        assert f'/hr-documents/{document_id}/download' in html
+        assert f'name="document_id" value="{document_id}"' in html
+    assert 'No HR documents found.' in empty_html
 
 
 def test_loan_deduction_agreement_sets_php_500_per_cutoff_minimum():

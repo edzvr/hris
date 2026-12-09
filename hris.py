@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 import sqlite3
 import tempfile
 from contextlib import closing
+from html import escape
 from urllib.parse import urlsplit
 from decimal import Decimal, InvalidOperation
 import struct
@@ -376,6 +377,7 @@ from services.government_contributions import (
     validate_setting as validate_gov_setting,
 )
 from services.payroll_deduction_pause import employee_deductions_paused
+from services.withholding_guide import summarize_records as summarize_withholding_guide
 
 
 @app.route('/assessment', endpoint='assessment', methods=['GET', 'POST'])
@@ -7248,6 +7250,124 @@ def tax_reports():
         return redirect(url_for('tax_reports'))
     profiles = {company: employer_tax_details(company) for company in companies}
     return render_template('tax_reports.html', current_year=datetime.now().year, profiles=profiles)
+
+
+@app.route('/admin/government-contributions/tax-guide')
+@login_required
+def government_tax_guide():
+    if not can_manage_admin_payroll(current_user):
+        return 'Access denied', 403
+    company = request.args.get('company', '')
+    if company not in {'', 'Trece-Uno', 'Auto Expert'}:
+        abort(400)
+    period = request.args.get('month') or datetime.now(ZoneInfo('Asia/Manila')).strftime('%Y-%m')
+    try:
+        month = datetime.strptime(period, '%Y-%m').date()
+        if month.year < 2023 or month.strftime('%Y-%m') != period:
+            raise ValueError
+    except ValueError:
+        abort(400)
+    report = request.args.get('report', '1601c')
+    if report not in {'1601c', '1604c', '2316'}:
+        abort(400)
+    annual = report != '1601c'
+    companies = ['Trece', 'Trece-Uno'] if company == 'Trece-Uno' else ([company] if company else [])
+    query = Payroll.query.join(Employee).filter(
+        Employee.company.in_(companies), ~Employee.role.ilike('%admin%'),
+        Payroll.is_paid.is_(True), extract('year', Payroll.cutoff_start) == month.year,
+    )
+    if not annual:
+        query = query.filter(extract('month', Payroll.cutoff_start) == month.month)
+    records = query.order_by(Employee.last_name, Employee.first_name, Payroll.cutoff_start).all()
+    grouped = {}
+    for record in records:
+        grouped.setdefault(record.employee_id, []).append(record)
+    employee_id = request.args.get('employee_id', type=int)
+    if report == '2316' and employee_id is not None and employee_id not in grouped:
+        abort(404)
+    rows = [
+        {'employee': entries[0].employee, **summarize_withholding_guide(entries, annual=annual)}
+        for entries in grouped.values()
+    ]
+    selected_rows = [row for row in rows if row['employee'].id == employee_id] if report == '2316' else rows
+    totals = {
+        key: sum((row[key] for row in selected_rows), gov_money(0))
+        for key in ('gross', 'contributions', 'withheld', 'illustrative_basis', 'illustrative_tax')
+    }
+    employer = employer_tax_details(company) if company else {}
+    reported_minimum = {'Trece-Uno': 'PHP 645.00', 'Auto Expert': 'PHP 755.00'}.get(company)
+    warning = (
+        'INTERNAL GUIDE ONLY - NOT A BIR FORM OR FILING. Paid-flag payrolls grouped by cutoff '
+        'start, not payment date; employer uses the current employee assignment. Gross less '
+        'recorded SSS, PhilHealth and Pag-IBIG is only a '
+        'hypothetical tax basis; MWE exemption, benefits, prior employers, adjustments and '
+        'other exclusions are not determined. The illustrative tax assumes a non-MWE and '
+        'is not tax withheld or payable. '
+        'Verify all amounts and filing periods with payroll records and BIR before filing.'
+    )
+    guide_fields = [
+        ('Employer / withholding agent', employer.get('name') or company or 'Not configured'),
+        ('Employer TIN', employer.get('tin') or 'Not configured'),
+        ('Registered address', employer.get('address') or 'Not configured'),
+    ]
+    if reported_minimum:
+        guide_fields.extend([
+            ('Reported current company minimum daily rate (not a historical rate)', reported_minimum),
+            ('Applicable statutory minimum and employee tax exemption', 'Review required'),
+        ])
+    if report == '1601c':
+        no_records = 'No paid-flag payroll records'
+        guide_fields.extend([
+            ('Item 14 - Compensation: recorded gross for reconciliation', totals['gross'] if records else no_records),
+            ('Items 15-18, 20 - Non-taxable compensation categories', 'Review required'),
+            ('Item 19 - Recorded SSS, PhilHealth and Pag-IBIG employee shares', totals['contributions'] if records else no_records),
+            ('Items 21-24 - Non-taxable and taxable compensation', 'Review required'),
+            ('Item 25 - Recorded tax withheld for reconciliation', totals['withheld'] if records else no_records),
+            ('Items 26-36 - Adjustments, remittances and penalties', 'Review required'),
+        ])
+    elif report == '1604c':
+        for month_number in range(1, 13):
+            month_records = [record for record in records if record.cutoff_start.month == month_number]
+            recorded = (summarize_withholding_guide(month_records)['withheld']
+                        if month_records else 'No paid-flag payroll records')
+            guide_fields.append((f'{date(2000, month_number, 1):%B} - recorded withholding by cutoff month', recorded))
+        guide_fields.extend([
+            ('Annual recorded tax withheld', totals['withheld'] if records else 'No paid-flag payroll records'),
+            ('Monthly remittances, adjustments, penalties and alphalist', 'Review required'),
+        ])
+    elif selected_rows:
+        person = selected_rows[0]['employee']
+        guide_fields.extend([
+            ('Employee', person.full_name()),
+            ('Employee TIN', person.tin or 'Missing'),
+            ('Recorded compensation for reconciliation', totals['gross']),
+            ('Recorded employee contributions', totals['contributions']),
+            ('Recorded tax withheld', totals['withheld']),
+            ('Exempt income, previous employer, annualization and eligibility', 'Review required'),
+        ])
+    if request.args.get('download') == 'pdf':
+        if not company or (report == '2316' and employee_id is None):
+            abort(400)
+        headers = ('Guide field', 'Recorded value / review')
+        body = [(escape(label), escape(value) if isinstance(value, str) else value)
+                for label, value in guide_fields]
+        for row in selected_rows:
+            body.append((
+                escape(f"{row['employee'].full_name()} (TIN: {row['employee'].tin or 'Missing'})"),
+                f"Gross {row['gross']:,.2f}; contributions {row['contributions']:,.2f}; "
+                f"hypothetical basis {row['illustrative_basis']:,.2f}; "
+                f"illustrative tax {row['illustrative_tax']:,.2f}; recorded withholding {row['withheld']:,.2f}",
+            ))
+        title = f'BIR {report.upper()} Internal Guide'
+        subtitle = f'{company} | {month.year if annual else period} | {warning}'
+        buffer, mimetype, extension = GovReportsService.export(title, subtitle, headers, body, 'pdf')
+        return send_file(buffer, mimetype=mimetype, as_attachment=True,
+                         download_name=f'bir_{report}_guide_{period}.{extension}')
+    return render_template(
+        'government_tax_guide.html', company=company, month=month, report=report,
+        annual=annual, rows=rows, selected_rows=selected_rows, selected_employee_id=employee_id,
+        totals=totals, guide_fields=guide_fields, employer=employer, warning=warning,
+    )
 
 
 @app.route('/admin/tax-reports/<string:company>/monthly/<string:month>')

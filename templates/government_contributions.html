@@ -16,7 +16,7 @@
         .gov-filter-field input, .gov-filter-field select { width:100%; min-height:44px; box-sizing:border-box; padding:9px 11px; border:1px solid #cbd6cf; border-radius:9px; background:#fff; color:#243247; font:inherit; }
         .gov-filter-field input:focus, .gov-filter-field select:focus { outline:3px solid rgba(37,99,235,.2); border-color:#2563eb; }
         .gov-filter-submit { min-height:44px; padding:10px 18px; border:0; border-radius:9px; font-weight:700; }
-        .gov-view-nav { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; }
+        .gov-view-nav { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:10px; }
         .gov-nav-link { display:flex; flex-direction:column; justify-content:center; min-height:68px; box-sizing:border-box; padding:11px 13px; border:1px solid #d5dfd8; border-radius:11px; background:#fff; color:#2f4538; text-decoration:none; transition:transform .15s ease, box-shadow .15s ease, background .15s ease; }
         .gov-nav-link:hover, .gov-nav-link:focus-visible { transform:translateY(-1px); box-shadow:0 5px 14px rgba(31,52,40,.12); outline-offset:2px; }
         .gov-nav-link[aria-current="page"] { background:var(--workspace-nav-active, #536c80); border-color:var(--workspace-nav-active, #536c80); color:var(--workspace-nav-active-text, #fff); }
@@ -113,6 +113,10 @@
         <a class="gov-nav-link" href="{{ url_for('government_contribution_settings') }}">
             <span class="gov-nav-title">Rate Settings</span>
             <span class="gov-nav-hint">Maintain effective rates</span>
+        </a>
+        <a class="gov-nav-link" href="{{ url_for('government_tax_guide', month=month.strftime('%Y-%m'), company=company) }}">
+            <span class="gov-nav-title">BIR Tax Guides</span>
+            <span class="gov-nav-hint">1601-C, 1604-C and 2316</span>
         </a>
     </nav>
 </main>

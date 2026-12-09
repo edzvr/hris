@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BIR Compensation Tax Guide</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
+  <style>
+    body { font-family:Arial,sans-serif; margin:0; padding:16px; color:#263238; background:#f4f7f6; }
+    main { max-width:1100px; margin:auto; }
+    .panel { background:white; padding:18px; margin-bottom:16px; border:1px solid #d8e0dc; border-radius:8px; }
+    .warning { background:#fff3dc; border-left:5px solid #c47b00; }
+    .filters { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+    label { display:grid; gap:5px; font-weight:bold; }
+    select, input, button, .btn { padding:9px; font:inherit; }
+    .btn, button { display:inline-block; border:0; border-radius:6px; background:#2879ad; color:white; text-decoration:none; cursor:pointer; }
+    .table-wrap { overflow-x:auto; }
+    table { border-collapse:collapse; width:100%; }
+    th, td { padding:8px; border:1px solid #d8e0dc; text-align:left; }
+    th { background:#eef4f1; }
+    @media print { .no-print { display:none; } }
+  </style>
+</head>
+<body>
+<main>
+  <section class="panel">
+    <h1>BIR Compensation Tax Guide</h1>
+    <p>Internal review worksheet for 1601-C, 1604-C and 2316. Payroll and withholding are not changed.</p>
+    <form method="get" class="filters no-print">
+      <label>Employer
+        <select name="company" required>
+          <option value="">Select employer</option>
+          {% for item in ['Trece-Uno', 'Auto Expert'] %}<option value="{{ item }}" {% if item == company %}selected{% endif %}>{{ item }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Payroll cutoff month <input type="month" name="month" min="2023-01" value="{{ month.strftime('%Y-%m') }}" required></label>
+      <label>Guide
+        <select name="report">
+          <option value="1601c" {% if report == '1601c' %}selected{% endif %}>1601-C monthly</option>
+          <option value="1604c" {% if report == '1604c' %}selected{% endif %}>1604-C annual</option>
+          <option value="2316" {% if report == '2316' %}selected{% endif %}>2316 employee annual</option>
+        </select>
+      </label>
+      <button type="submit">Show guide</button>
+    </form>
+  </section>
+  <section class="panel warning">
+    <strong>{{ warning }}</strong>
+    <p>The tax estimate assumes the entire displayed basis is taxable for a non-MWE. It does not establish whether an employee is exempt. The annual guide may omit 13th-month pay, previous employers and other payments.</p>
+    <p>Reported current company minimum rates are reference information only; confirm the applicable wage-order category and each employee's tax status. These rates are not historical rates and are not used to change payroll or determine exemption.</p>
+  </section>
+  <section class="panel">
+    <h2>{{ '1601-C Monthly' if report == '1601c' else ('1604-C Annual' if report == '1604c' else '2316 Employee Annual') }} &mdash; Internal Guide</h2>
+    <p><strong>Employer:</strong> {{ employer.name or company or 'Select employer' }} &middot; <strong>TIN:</strong> {{ employer.tin or 'Not configured' }} &middot; <strong>Period:</strong> {{ month.year if annual else month.strftime('%B %Y') }}</p>
+    {% if report == '2316' and company %}
+    <form method="get" class="filters no-print">
+      <input type="hidden" name="company" value="{{ company }}">
+      <input type="hidden" name="month" value="{{ month.strftime('%Y-%m') }}">
+      <input type="hidden" name="report" value="2316">
+      <label>Employee
+        <select name="employee_id" required>
+          <option value="">Select employee</option>
+          {% for row in rows %}<option value="{{ row.employee.id }}" {% if row.employee.id == selected_employee_id %}selected{% endif %}>{{ row.employee.full_name() }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit">Show employee</button>
+    </form>
+    {% endif %}
+    {% if company and (report != '2316' or selected_employee_id) %}
+    <p class="no-print"><a class="btn" href="{{ url_for('government_tax_guide', company=company, month=month.strftime('%Y-%m'), report=report, employee_id=selected_employee_id, download='pdf') }}">Download PDF guide</a></p>
+    {% endif %}
+    {% if report != '2316' and company and rows %}
+    <p>Recorded gross: <strong>PHP {{ '{:,.2f}'.format(totals.gross) }}</strong> |
+      Recorded employee contributions: <strong>PHP {{ '{:,.2f}'.format(totals.contributions) }}</strong> |
+      Recorded tax withheld: <strong>PHP {{ '{:,.2f}'.format(totals.withheld) }}</strong></p>
+    {% if report == '1601c' %}<p>For BIR items 14, 19 and 25, reconcile these figures to actual compensation payment dates and the BIR definitions. Other form items require separate verification.</p>{% endif %}
+    {% endif %}
+    {% if company and (report != '2316' or selected_employee_id) %}
+    <h3>Form reference fields</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Guide field</th><th>Recorded value / review</th></tr></thead>
+      <tbody>{% for label, value in guide_fields %}<tr><td>{{ label }}</td><td>{% if value is number %}PHP {{ '{:,.2f}'.format(value) }}{% else %}{{ value }}{% endif %}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <h3>Employee breakdown</h3>
+    {% endif %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Employee / TIN</th><th>Recorded gross</th><th>Recorded contributions</th><th>Hypothetical basis</th><th>Illustrative tax</th><th>Recorded tax withheld</th></tr></thead>
+      <tbody>
+      {% for row in selected_rows %}
+      <tr><td>{{ row.employee.full_name() }}<br>{{ row.employee.tin or 'TIN missing' }}</td>
+        {% for value in [row.gross, row.contributions, row.illustrative_basis, row.illustrative_tax, row.withheld] %}<td>PHP {{ '{:,.2f}'.format(value) }}</td>{% endfor %}
+      </tr>
+      {% else %}
+      <tr><td colspan="6">{{ 'Select an employer to view this guide.' if not company else ('Select an employee to view the 2316 guide.' if report == '2316' and not selected_employee_id else 'No paid-flag payroll records found for this selection.') }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <p>Verify classification, 13th-month and other benefits, previous-employer data, withholding adjustments, and BIR filing fields separately. No exemption or filing eligibility is automatically determined.</p>
+    <p><a href="https://web-services.bir.gov.ph/tax_calculator/wt_calculator.html" target="_blank" rel="noopener">BIR withholding tax calculator</a> |
+      <a href="https://bir-cdn.bir.gov.ph/local/pdf/1601C%20final%20Jan%202018%20with%20DPA.pdf" target="_blank" rel="noopener">BIR 1601-C</a> |
+      <a href="https://bir-cdn.bir.gov.ph/local/pdf/1604-C%20Jan%202018%20Final.pdf" target="_blank" rel="noopener">BIR 1604-C</a> |
+      <a href="https://bir-cdn.bir.gov.ph/local/pdf/2316%20Sep%202021%20ENCS_Final_corrected.xlsx" target="_blank" rel="noopener">BIR 2316</a> |
+      <a href="https://bir-cdn.bir.gov.ph/local/pdf/1604C%20Alphalist%20Format%20-%20final.pdf" target="_blank" rel="noopener">1604-C alphalist format</a></p>
+  </section>
+  <p class="no-print"><a href="{{ url_for('government_contributions', company=company, month=month.strftime('%Y-%m')) }}">Back to Government Contributions</a></p>
+</main>
+</body>
+</html>

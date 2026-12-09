@@ -34,6 +34,7 @@ from services.government_contributions import (
     validate_brackets,
 )
 from utils.helpers import compute_weekly_deductions, compute_weekly_employer_deductions
+from services.withholding_guide import illustrative_tax
 
 D = Decimal
 OCTOBER = date(2026, 10, 1)
@@ -118,6 +119,64 @@ def people():
         Attendance.query.filter(Attendance.employee_id.in_(ids)).delete(synchronize_session=False)
         Employee.query.filter(Employee.id.in_(ids)).delete(synchronize_session=False)
         db.session.commit()
+
+
+def test_illustrative_tax_uses_2023_onward_brackets():
+    assert illustrative_tax(20833) == D("0.00")
+    assert illustrative_tax(33333) == D("1875.00")
+    assert illustrative_tax(400000, annual=True) == D("22500.00")
+    assert illustrative_tax(800000, annual=True) == D("102500.00")
+
+
+def test_tax_guide_separates_employers_periods_and_recorded_withholding(people):
+    with app.app_context():
+        db.session.add_all([
+            Payroll(employee_id=people["worker"], cutoff_start=date(2026, 10, 3),
+                    cutoff_end=date(2026, 10, 9), gross_income=30000,
+                    sss=1000, philhealth=500, pagibig=500, withholding_tax=125, is_paid=True),
+            Payroll(employee_id=people["worker"], cutoff_start=date(2026, 11, 7),
+                    cutoff_end=date(2026, 11, 13), gross_income=10000,
+                    sss=0, philhealth=0, pagibig=0, withholding_tax=0, is_paid=True),
+            Payroll(employee_id=people["worker"], cutoff_start=date(2026, 10, 10),
+                    cutoff_end=date(2026, 10, 16), gross_income=99999, is_paid=False),
+            Payroll(employee_id=people["twin"], cutoff_start=date(2026, 10, 3),
+                    cutoff_end=date(2026, 10, 9), gross_income=77777, is_paid=True),
+        ])
+        db.session.commit()
+    client = app.test_client()
+    log_in(client, people["admin"])
+    base = "/admin/government-contributions/tax-guide"
+    monthly = client.get(base, query_string={"company": "Trece-Uno", "month": "2026-10", "report": "1601c"})
+    assert monthly.status_code == 200
+    assert b"30,000.00" in monthly.data and b"28,000.00" in monthly.data
+    assert b"1,075.05" in monthly.data and b"125.00" in monthly.data
+    assert b"99,999.00" not in monthly.data and b"77,777.00" not in monthly.data
+    assert b"NOT A BIR FORM OR FILING" in monthly.data
+    assert b"PHP 645.00" in monthly.data
+    assert b"Applicable statutory minimum and employee tax exemption" in monthly.data
+    monthly_pdf = client.get(base, query_string={"company": "Trece-Uno", "month": "2026-10", "report": "1601c", "download": "pdf"})
+    assert monthly_pdf.status_code == 200
+    monthly_text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(monthly_pdf.data)).pages)
+    assert "Item 14" in monthly_text and "Review required" in monthly_text
+    assert "PHP 645.00" in monthly_text
+    other_company = client.get(base, query_string={"company": "Auto Expert", "month": "2026-10"})
+    assert b"PHP 755.00" in other_company.data and b"PHP 645.00" not in other_company.data
+    annual_page = client.get(base, query_string={"company": "Trece-Uno", "month": "2026-10", "report": "1604c"})
+    assert b"October - recorded withholding by cutoff month" in annual_page.data
+    assert b"November - recorded withholding by cutoff month" in annual_page.data
+    annual = client.get(base, query_string={"company": "Trece-Uno", "month": "2026-10", "report": "2316", "employee_id": people["worker"], "download": "pdf"})
+    assert annual.status_code == 200
+    text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(annual.data)).pages)
+    assert "40,000.00" in text and "125.00" in text
+    assert "NOT A BIR FORM OR FILING" in text
+    assert client.get(base, query_string={"company": "Trece-Uno", "month": "2026-10", "report": "2316", "employee_id": people["twin"]}).status_code == 404
+    assert client.get(base, query_string={"company": "Trece-Uno", "month": "2022-10"}).status_code == 400
+    assert b"Select an employer to view this guide" in client.get(base).data
+    log_in(client, people["staff"])
+    assert client.get(base).status_code == 403
+    with app.app_context():
+        record = Payroll.query.filter_by(employee_id=people["worker"], cutoff_start=date(2026, 10, 3)).one()
+        assert record.withholding_tax == 125 and record.gross_income == 30000
 
 
 def test_sss_bracket_lookup_uses_official_table(calculator):
