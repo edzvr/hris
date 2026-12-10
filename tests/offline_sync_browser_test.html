@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline sync regression test</title>
+<p id="result">Running</p>
+<p id="offline-attendance-status"></p>
+<ul id="offline-attendance-queue"></ul>
+<script>
+  const prefix = 'hris.offline.event.91.';
+  const now = new Date();
+  const events = [
+    { id: 'old', employeeId: '91', kind: 'attendance', created: '2000-01-01T00:00:00Z', data: { clockin: '1', event_time: '2000-01-01T00:00:00Z' } },
+    { id: 'old-out', employeeId: '91', kind: 'attendance', created: '2000-01-01T01:00:00Z', data: { clockout: '1', event_time: '2000-01-01T01:00:00Z' } },
+    { id: 'today', employeeId: '91', kind: 'attendance', created: now.toISOString(), data: { clockin: '1', event_time: now.toISOString() } }
+  ];
+  events.forEach(event => localStorage.setItem(prefix + event.id, JSON.stringify(event)));
+  const calls = [];
+  let serverError = false;
+  window.fetch = async (url, options) => {
+    const id = options.body.get('client_event_id');
+    calls.push(id);
+    if (serverError) {
+      return new Response(JSON.stringify({ status: 'error', message: 'Internal server error' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify(id === 'old' ?
+      { status: 'warning', code: 'attendance_already_exists', message: 'Already exists' } :
+      { status: 'success', clocked_in: true }), { headers: { 'Content-Type': 'application/json' } });
+  };
+</script>
+<script src="../static/attendance-offline.js"></script>
+<script>
+  async function run() {
+    HrisOfflineAttendance.configure('91', 'Test account');
+    for (let i = 0; i < 100 && !calls.includes('today'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const conflictOk = calls.join(',') === 'old,today' &&
+      localStorage.getItem(prefix + 'old') &&
+      localStorage.getItem(prefix + 'old-out') &&
+      !localStorage.getItem(prefix + 'today') &&
+      document.getElementById('offline-attendance-status').textContent.includes('need Admin review');
+    calls.length = 0;
+    serverError = true;
+    localStorage.setItem(prefix + 'today', JSON.stringify(events[2]));
+    await HrisOfflineAttendance.sync();
+    const errorOk = calls.join(',') === 'old' &&
+      localStorage.getItem(prefix + 'old') && localStorage.getItem(prefix + 'today') &&
+      document.getElementById('offline-attendance-status').textContent === 'Internal server error';
+    document.getElementById('result').textContent = conflictOk && errorOk ? 'PASS' : 'FAIL: ' + calls.join(',');
+    events.forEach(event => localStorage.removeItem(prefix + event.id));
+    localStorage.removeItem('hris.offline.confirmed.91');
+    localStorage.removeItem('hris.offline.account');
+  }
+  run();
+</script>

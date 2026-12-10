@@ -12,8 +12,10 @@
     input, textarea, button { box-sizing: border-box; padding: 10px; font: inherit; max-width: 100%; }
     input, textarea { display: block; width: 100%; }
     button { min-height: 44px; margin: 4px; }
-    #offline-attendance-status { padding: 10px; background: #fff3cd; }
+    #offline-attendance-status { padding: 16px; background: #fff3cd; font-size: 20px; font-weight: bold; line-height: 1.4; }
     #offline-attendance-status[data-error="true"] { background: #fee2e2; }
+    #offline-punch-message { padding: 16px; background: #fff3cd; border-radius: 8px; font-size: 20px; font-weight: bold; line-height: 1.4; }
+    #offline-punch-message:empty { display: none; }
     li { margin: 12px 0; overflow-wrap: anywhere; }
   </style>
 </head>
@@ -23,6 +25,7 @@
   <p id="offline-account"></p>
   <p>Entries are saved on this trusted phone and are provisional until the server confirms them. Reconnect and open this page or the dashboard to sync.</p>
   <p id="offline-attendance-status" role="status" aria-live="polite"></p>
+  <p id="offline-punch-message" role="status" aria-live="polite"></p>
   <p id="offline-attendance-legacy" role="alert"></p>
   <section>
     <h2>Clock in / out</h2>

@@ -303,7 +303,7 @@
          data-clock-in="{{ clock_in_iso }}"
          data-worked-hours="{{ worked_hours }}"></div>
        <div id="attendanceMessage" role="status" aria-live="polite"
-         style="display:none; margin:12px auto; max-width:560px; padding:10px; border-radius:6px; color:#fff;"></div>
+         style="display:none; margin:12px auto; max-width:560px; padding:16px; border-radius:8px; color:#fff; font-size:20px; font-weight:700; line-height:1.4;"></div>
       <form id="attendanceForm" method="POST" action="{{ url_for('attendance_action', employee_id=current_user.id) }}" data-api="{{ url_for('attendance_api', employee_id=current_user.id) }}">
         <button type="submit" name="clockin" class="btn btn-green">🟢 Clock In</button>
         <button type="submit" name="clockout" class="btn btn-red">🔴 Clock Out</button>
@@ -916,13 +916,14 @@
 
   const attendanceForm = document.getElementById('attendanceForm');
   if (attendanceForm) {
-    attendanceForm.addEventListener('submit', function (e) {
+    attendanceForm.addEventListener('submit', async function (e) {
       e.preventDefault();
       try {
         const data = { event_time: new Date().toISOString() };
         data[e.submitter.name] = '1';
-        window.HrisOfflineAttendance.submit('attendance', data);
-        showAttendanceMessage('Saved on this phone. This punch is provisional until the server confirms it.', '#f39c12');
+        const punch = await window.HrisOfflineAttendance.submitPunch(data);
+        showAttendanceMessage(window.HrisOfflineAttendance.punchMessage(punch),
+          punch.error ? '#b91c1c' : punch.state === 'confirmed' ? '#15803d' : '#9a4d00');
       } catch (error) {
         showAttendanceMessage('Could not save attendance on this phone: ' + error.message, '#e74c3c');
       }
@@ -931,23 +932,38 @@
   window.addEventListener('hris-attendance-synced', function (event) {
     if (event.detail.kind !== 'attendance') return;
     const data = event.detail.result;
-    const manilaDate = value => new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit'
-    }).format(value);
-    const eventDate = manilaDate(new Date(event.detail.data.event_time));
-    if (eventDate !== manilaDate(new Date())) {
-      showAttendanceMessage('Attendance for ' + eventDate + ' synced. Today’s status is unchanged.', '#27ae60');
+    if (!window.HrisOfflineAttendance.isToday(event.detail.data.event_time)) {
+      showAttendanceMessage('An earlier attendance entry synced. Today’s status is unchanged.', '#15803d');
       return;
     }
-    showAttendanceMessage(data.message, '#27ae60');
+    const action = event.detail.data.clockin ? 'Clock-in' : 'Clock-out';
+    const recorded = event.detail.data.clockin ? (data.clock_in || event.detail.data.event_time) :
+      (data.recorded_clock_out || event.detail.data.event_time);
+    showAttendanceMessage(action + ' successful and confirmed at ' +
+      window.HrisOfflineAttendance.punchTime(recorded) + ' (Philippine time).', '#15803d');
     attendanceState.dataset.clockedIn = data.clocked_in ? 'true' : 'false';
     attendanceState.dataset.clockIn = data.clock_in || '';
     attendanceState.dataset.workedHours = data.worked_hours || 0;
     updateHoursWorked();
     showMissingPunchReminder(data.missing_punches);
   });
+  window.addEventListener('hris-attendance-rejected', function (event) {
+    if (!window.HrisOfflineAttendance.isToday(event.detail.data.event_time)) return;
+    const result = event.detail.result;
+    const clockin = !!event.detail.data.clockin;
+    const recorded = clockin ? result.clock_in : result.clock_out;
+    const message = recorded ? window.HrisOfflineAttendance.punchMessage({
+      state: 'confirmed', action: clockin ? 'clockin' : 'clockout', time: recorded
+    }) + ' The saved entry still needs Admin review.' :
+      'Not confirmed. Saved on this phone. ' + (result.message || 'Contact Admin.');
+    showAttendanceMessage(message, '#b91c1c');
+  });
   document.getElementById('offline-retry').addEventListener('click', window.HrisOfflineAttendance.sync);
-  window.HrisOfflineAttendance.configure({{ current_user.id|tojson }}, {{ current_user.full_name()|tojson }});
+  window.HrisOfflineAttendance.configure({{ current_user.id|tojson }}, {{ current_user.full_name()|tojson }}, {
+    date: {{ attendance_today|tojson }},
+    clockin: {{ today_clock_in|tojson }},
+    clockout: {{ today_clock_out|tojson }}
+  });
 </script>
 
 <style>

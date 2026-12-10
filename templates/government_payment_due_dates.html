@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Government Payment Due Dates</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
+  <style>
+    body { margin:0; padding:24px; background:#f1f3f6; color:#263238; font-family:Arial,sans-serif; }
+    main { max-width:900px; margin:auto; }
+    .panel { padding:18px; background:#fff; border:1px solid #dce5de; border-radius:8px; margin-bottom:16px; }
+    .notice { border-left:4px solid #bd7c00; padding:12px; background:#fff7e3; }
+    label { display:inline-block; margin:4px 8px 4px 0; }
+    input, select, button { padding:8px; font:inherit; }
+    ul { padding-left:22px; }
+    li { margin:12px 0; }
+    @media(max-width:600px) { body { padding:14px; } .panel { padding:14px; } }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="{{ url_for('dashboard_admin', company=company) }}">Back to Admin Dashboard</a></p>
+  <section class="panel">
+    <h1>Government Payment Due Dates</h1>
+    <form method="get">
+      <label>Contribution / withholding month
+        <input type="month" name="month" value="{{ month.strftime('%Y-%m') }}" required>
+      </label>
+      <label>Employer
+        <select name="company">
+          <option value="" {% if not company %}selected{% endif %}>All companies</option>
+          <option value="Trece-Uno" {% if company == 'Trece-Uno' %}selected{% endif %}>Trece-Uno</option>
+          <option value="Auto Expert" {% if company == 'Auto Expert' %}selected{% endif %}>Auto Expert</option>
+        </select>
+      </label>
+      <button type="submit">Show dates</button>
+    </form>
+    <p class="notice"><strong>Reference only, not payment status.</strong> Dates below are the normal calendar schedule before weekend, holiday, local holiday, extension or agency-specific adjustments. Confirm the actual deadline and amount in the relevant agency portal or with the agency before paying. Loan repayments are not included.</p>
+  </section>
+  {% if company != 'Auto Expert' %}
+  <section class="panel">
+    <h2>Trece-Uno — {{ month.strftime('%B %Y') }}</h2>
+    <p>Reference payment month: {{ dates.payment_month.strftime('%B %Y') }}.</p>
+    <ul>
+      <li><strong>SSS contributions:</strong> {{ dates.sss.strftime('%b %d, %Y') }} — last calendar day of the following month. Confirm the PRN deadline. <a href="https://www.sss.gov.ph/news-and-updates/sss-reminds-employers-members-of-payment-deadline-for-december-2021-4th-quarter-2021-contributions/">SSS schedule</a></li>
+      <li><strong>PhilHealth contributions:</strong> {{ dates.philhealth.strftime('%b %d, %Y') }} — end of the applicable employer payment window. Confirm in EPRS. <a href="https://www.philhealth.gov.ph/partners/employers/pay_procedures.php">PhilHealth schedule</a></li>
+      <li><strong>Pag-IBIG contributions:</strong>
+        {% if month.strftime('%Y-%m') >= '2026-08' %}
+        {{ dates.pagibig_start.strftime('%b %d') }}–{{ dates.pagibig_end.strftime('%d, %Y') }} — eSRS reference window for a registered employer name starting with T under Circular 499.
+        {% else %}
+        Historical schedule not configured.
+        {% endif %}
+        Confirm the applicable schedule and transition arrangements with Pag-IBIG; older guidance and payment channels may differ. <a href="https://pia.gov.ph/news/pag-ibig-fund-calls-on-employers-to-shift-to-digital-remittances-via-esrs/">Pag-IBIG eSRS schedule reported by PIA</a>
+      </li>
+      <li><strong>BIR Form 1601-C:</strong> {{ dates.bir.strftime('%b %d, %Y') }} — eBIRForms / non-eFPS reference date; December withholding uses January 15. Confirm current BIR announcements and filing requirements. <a href="https://efps.bir.gov.ph/efps-war/EFPSWeb_war/help/help1601c_v2.html">BIR instructions</a></li>
+    </ul>
+    <p>PhilHealth and BIR references use the employer information and filing method supplied for Trece-Uno. Verify these if they change.</p>
+    <p><a href="{{ url_for('government_portal_payment', company='Trece-Uno', month=month.strftime('%Y-%m')) }}">Open monthly government dues guide for this month</a></p>
+  </section>
+  {% endif %}
+  {% if company != 'Trece-Uno' %}
+  <section class="panel">
+    <h2>Auto Expert</h2>
+    <p>Employer-specific reference dates have not been set. Confirm them with each agency before payment.</p>
+  </section>
+  {% endif %}
+</main>
+</body>
+</html>

@@ -1,6 +1,7 @@
 (function () {
   const prefix = 'hris.offline.event.';
   const accountKey = 'hris.offline.account';
+  const confirmedPrefix = 'hris.offline.confirmed.';
   let account = null;
   let syncing = false;
   let syncRequested = false;
@@ -17,6 +18,58 @@
 
   function eventKey(event) {
     return prefix + event.employeeId + '.' + event.id;
+  }
+
+  function manilaDate(value) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(value);
+    const part = name => parts.find(item => item.type === name).value;
+    return part('year') + '-' + part('month') + '-' + part('day');
+  }
+
+  function asDate(value) {
+    return new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : value + '+08:00');
+  }
+
+  function punchTime(value) {
+    return new Intl.DateTimeFormat('en-PH', {
+      timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit'
+    }).format(asDate(value));
+  }
+
+  function isToday(value) {
+    return manilaDate(asDate(value)) === manilaDate(new Date());
+  }
+
+  function punchMessage(punch) {
+    const label = punch.action === 'clockin' ? 'Clock-in' : 'Clock-out';
+    const time = punchTime(punch.time);
+    if (punch.state === 'confirmed') {
+      return 'Already clocked ' + (punch.action === 'clockin' ? 'in' : 'out') +
+        ' at ' + time + ' (Philippine time). Confirmed by server.';
+    }
+    return label + ' saved on this phone at ' + time + ' (Philippine time). ' +
+      (punch.error ? 'Needs attention: ' + punch.error : 'Waiting for server confirmation.');
+  }
+
+  function storeConfirmed(employeeId, date, clockin, clockout) {
+    localStorage.setItem(confirmedPrefix + employeeId, JSON.stringify({
+      date, clockin: clockin || '', clockout: clockout || ''
+    }));
+  }
+
+  function rememberResult(event, result) {
+    if (event.kind !== 'attendance') return;
+    const date = manilaDate(asDate(event.data.event_time));
+    const key = confirmedPrefix + event.employeeId;
+    const existing = JSON.parse(localStorage.getItem(key) || 'null');
+    const previous = existing && existing.date === date ? existing : {};
+    const clockin = result.recorded_clock_in || result.clock_in ||
+      (result.status === 'success' && event.data.clockin ? event.data.event_time : previous.clockin);
+    const clockout = result.recorded_clock_out || result.clock_out ||
+      (result.status === 'success' && event.data.clockout ? event.data.event_time : previous.clockout);
+    if (date === manilaDate(new Date())) storeConfirmed(event.employeeId, date, clockin, clockout);
   }
 
   function status(message, error) {
@@ -79,7 +132,14 @@
       const ordered = events.filter(event => event.kind === 'correction')
         .concat(events.filter(event => event.kind === 'attendance'));
       let completed = 0;
+      let conflict = false;
+      let stopped = false;
+      const today = manilaDate(new Date());
       for (const event of ordered) {
+        if (conflict && event.kind === 'attendance' &&
+            manilaDate(new Date(event.data.event_time)) !== today) {
+          continue;
+        }
         const form = new FormData();
         Object.entries(event.data).forEach(([key, value]) => form.append(key, value));
         form.append('client_event_id', event.id);
@@ -97,15 +157,38 @@
           }
           result = await response.json();
         } catch (error) {
-          status('Waiting to sync. Check your connection and sign in to the same staff account.', true);
+          event.error = 'Could not reach HRIS. Check your connection and sign in to the same staff account, then retry sync.';
+          localStorage.setItem(eventKey(event), JSON.stringify(event));
+          status(event.error, true);
+          if (event.kind === 'attendance') {
+            window.dispatchEvent(new CustomEvent('hris-attendance-rejected', {
+              detail: { data: event.data, result: { message: event.error } }
+            }));
+          }
+          stopped = true;
           break;
         }
         if (!response.ok || result.status !== 'success') {
           event.error = result.message || 'Could not sync. Contact Admin.';
           localStorage.setItem(eventKey(event), JSON.stringify(event));
+          if (event.kind === 'attendance') {
+            if (result.code === 'attendance_already_exists' || result.code === 'attendance_clockout_exists') {
+              rememberResult(event, result);
+            }
+            window.dispatchEvent(new CustomEvent('hris-attendance-rejected', {
+              detail: { data: event.data, result }
+            }));
+          }
+          if (event.kind === 'attendance' && event.data.clockin &&
+              result.code === 'attendance_already_exists') {
+            conflict = true;
+            continue;
+          }
           status(event.error, true);
+          stopped = true;
           break;
         }
+        rememberResult(event, result);
         localStorage.removeItem(eventKey(event));
         completed += 1;
         window.dispatchEvent(new CustomEvent('hris-attendance-synced', {
@@ -115,6 +198,8 @@
       render();
       if (completed && !readEvents().length) {
         status('Attendance and correction entries synced successfully.', false);
+      } else if (conflict && !stopped) {
+        status('Some entries need Admin review. Older entries remain on this phone; today’s punches can still sync.', true);
       }
     } catch (error) {
       status('Offline queue could not be read or updated. Contact Admin: ' + error.message, true);
@@ -127,10 +212,13 @@
     }
   }
 
-  function configure(id, name) {
+  function configure(id, name, todayState) {
     account = { id: String(id), name };
     try {
       localStorage.setItem(accountKey, JSON.stringify(account));
+      if (todayState) {
+        storeConfirmed(account.id, todayState.date, todayState.clockin, todayState.clockout);
+      }
       render();
       showLegacyNotice();
     } catch (error) {
@@ -194,6 +282,38 @@
     sync();
   }
 
+  async function submitPunch(data) {
+    if (!account) throw new Error('Sign in online on this phone first.');
+    const employeeId = account.id;
+    const action = data.clockin ? 'clockin' : 'clockout';
+    const date = manilaDate(asDate(data.event_time));
+    const save = () => {
+      if (!account || account.id !== employeeId) throw new Error('The staff account changed. Sign in again.');
+      const confirmed = JSON.parse(localStorage.getItem(confirmedPrefix + employeeId) || 'null');
+      if (confirmed && confirmed.date === date && confirmed[action]) {
+        return { state: 'confirmed', action, time: confirmed[action] };
+      }
+      const pending = readEvents().find(event => event.kind === 'attendance' &&
+        event.data[action] && manilaDate(asDate(event.data.event_time)) === date);
+      if (pending) return { state: 'pending', action, time: pending.data.event_time, error: pending.error };
+      const id = crypto.randomUUID();
+      const event = { id, employeeId, kind: 'attendance', data, created: new Date().toISOString() };
+      localStorage.setItem(eventKey(event), JSON.stringify(event));
+      try {
+        render();
+        status('Saved on this phone and waiting for server confirmation.', false);
+      } catch (error) {
+        status('Entry saved, but the queue cannot be displayed. Contact Admin: ' + error.message, true);
+      }
+      setTimeout(sync, 0);
+      return { state: 'pending', action, time: data.event_time };
+    };
+    if (navigator.locks && navigator.locks.request) {
+      return navigator.locks.request('hris-attendance-' + employeeId + '-' + date, save);
+    }
+    return save();
+  }
+
   window.addEventListener('online', sync);
   window.addEventListener('storage', event => {
     if (account && event.key && event.key.startsWith(prefix)) {
@@ -201,5 +321,5 @@
       if (event.key.startsWith(prefix + account.id + '.')) sync();
     }
   });
-  window.HrisOfflineAttendance = { configure, restore, submit, sync };
+  window.HrisOfflineAttendance = { configure, restore, submit, submitPunch, punchMessage, punchTime, isToday, sync };
 })();

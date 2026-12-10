@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline attendance page regression test</title>
+<p id="result">Running</p>
+<p id="offline-account"></p>
+<p id="offline-attendance-status"></p>
+<p id="offline-punch-message"></p>
+<p id="offline-attendance-legacy"></p>
+<button id="offline-retry"></button>
+<form id="offline-clock-form">
+  <button name="clockin" value="1">Clock In</button>
+  <button name="clockout" value="1">Clock Out</button>
+</form>
+<form id="offline-correction-form"></form>
+<ul id="offline-attendance-queue"></ul>
+<script>
+  const id = 'test-offline-page';
+  const prefix = 'hris.offline.event.' + id + '.';
+  const previousAccount = localStorage.getItem('hris.offline.account');
+  localStorage.setItem('hris.offline.account', JSON.stringify({ id, name: 'Test' }));
+  let stall = false;
+  window.fetch = async (url, options) => {
+    if (stall) return new Promise(() => {});
+    return new Response(JSON.stringify({
+      status: 'success', clocked_in: true, clock_in: options.body.get('event_time')
+    }), { headers: { 'Content-Type': 'application/json' } });
+  };
+</script>
+<script src="../static/attendance-offline.js"></script>
+<script src="../static/attendance-offline-page.js"></script>
+<script>
+  async function run() {
+    const message = document.getElementById('offline-punch-message');
+    const button = name => document.querySelector('#offline-clock-form button[name="' + name + '"]');
+    const assert = (condition, text) => { if (!condition) throw new Error(text); };
+    try {
+      button('clockin').click();
+      for (let i = 0; i < 100 && !message.textContent.includes('successful and confirmed'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert(message.textContent.includes('Clock-in successful and confirmed at'), 'success message missing');
+      button('clockin').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert(message.textContent.includes('Already clocked in at'), 'confirmed repeat message missing');
+      stall = true;
+      button('clockout').click();
+      button('clockout').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert(message.textContent.includes('Clock-out saved on this phone at') &&
+        message.textContent.includes('Waiting for server confirmation'), 'pending message missing');
+      assert(Object.keys(localStorage).filter(key => key.startsWith(prefix)).length === 1,
+        'repeated clock-out created more than one entry');
+      document.getElementById('result').textContent = 'PASS';
+    } catch (error) {
+      document.getElementById('result').textContent = 'FAIL: ' + error.message;
+    } finally {
+      Object.keys(localStorage).filter(key => key.startsWith(prefix)).forEach(key => localStorage.removeItem(key));
+      localStorage.removeItem('hris.offline.confirmed.' + id);
+      if (previousAccount === null) localStorage.removeItem('hris.offline.account');
+      else localStorage.setItem('hris.offline.account', previousAccount);
+    }
+  }
+  run();
+</script>

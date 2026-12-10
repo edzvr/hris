@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hris-offline-attendance-v1';
+const CACHE_NAME = 'hris-offline-attendance-v3';
 const APP_SHELL = [
   '/static/attendance-offline.html',
   '/static/attendance-offline.js',

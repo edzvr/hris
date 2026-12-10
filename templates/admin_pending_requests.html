@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pending {{ title }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
+  <style>
+    body { margin:0; padding:24px; background:#f1f3f6; color:#263238; font-family:Arial,sans-serif; }
+    main { max-width:1100px; margin:auto; }
+    .panel { padding:18px; background:#fff; border:1px solid #dce5de; border-radius:8px; }
+    .table-scroll { overflow-x:auto; }
+    table { width:100%; min-width:720px; border-collapse:collapse; }
+    th, td { padding:11px; border-bottom:1px solid #e1e8e3; text-align:left; vertical-align:top; }
+    th { background:#eff4f0; }
+    form { margin:6px 0; }
+    input { box-sizing:border-box; max-width:100%; padding:8px; }
+    .btn { display:inline-block; padding:9px 12px; border:0; border-radius:6px; background:#2563eb; color:#fff; font:inherit; text-decoration:none; cursor:pointer; }
+    .reject { background:#b42318; }
+    .details { white-space:pre-wrap; overflow-wrap:anywhere; }
+    @media(max-width:600px) { body { padding:14px; } .panel { padding:14px; } }
+  </style>
+</head>
+<body>
+<main>
+  {% macro queue_context() %}
+  <input type="hidden" name="return_pending" value="1">
+  <input type="hidden" name="company" value="{{ company }}">
+  {% endmacro %}
+  <p><a href="{{ url_for('dashboard_admin', company=company) }}">Back to Admin Dashboard</a></p>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+    <p class="panel" role="status">{{ message }}</p>
+    {% endfor %}
+  {% endwith %}
+  <section class="panel">
+    <h1>Pending {{ title }}</h1>
+    <p>{{ items|length }} pending · {{ company or 'All Companies' }} · all dates</p>
+    {% if items %}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Employee</th><th>Company</th><th>Date / Details</th><th>Reason</th><th>Review</th></tr></thead>
+        <tbody>
+          {% for item in items %}
+          <tr>
+            <td>{{ item.employee.full_name() }}</td>
+            <td>{{ item.employee.company or 'No company' }}</td>
+            <td>
+              {% if kind == 'overtime' %}
+              {{ item.ot_date }}<br>{{ item.start_time.strftime('%I:%M %p') }} – {{ item.end_time.strftime('%I:%M %p') }}
+              <br>{{ item|requested_ot_duration }}
+              {% elif kind == 'leave' %}
+              {{ item.start_date }} to {{ item.end_date }}<br>{{ item.leave_type }} · {{ item.days }} day(s)
+              {% elif kind == 'loan' %}
+              Needed: {{ item.date_needed or 'Not specified' }}<br>₱{{ item.amount|currency }} · ₱{{ item.deduction_per_cutoff|currency }} per cutoff
+              {% else %}
+              Cutoff: {{ item.cutoff_start }} to {{ item.cutoff_end }}
+              {% endif %}
+            </td>
+            <td class="details">{{ item.reason or 'No reason provided' }}</td>
+            <td>
+              {% if kind == 'overtime' %}
+              <form method="post" action="{{ url_for('decide_ot_application', application_id=item.id, action='approve') }}">
+                {{ queue_context() }}
+                <input type="hidden" name="cutoff_start" value="{{ ot_cutoffs[item.id] }}">
+                <button class="btn" type="submit">Approve</button>
+              </form>
+              <form method="post" action="{{ url_for('decide_ot_application', application_id=item.id, action='reject') }}">
+                {{ queue_context() }}
+                <input type="hidden" name="cutoff_start" value="{{ ot_cutoffs[item.id] }}">
+                <button class="btn reject" type="submit">Reject</button>
+              </form>
+              <a href="{{ url_for('holiday_ot_dashboard', company=company, cutoff_start=ot_cutoffs[item.id], employee_id=item.employee_id, status='Pending') }}#ot-applications">Review OT details</a>
+              {% elif kind == 'leave' %}
+              <form method="post" action="{{ url_for('approve_leave', id=item.id) }}">{{ queue_context() }}<button class="btn" type="submit">Approve</button></form>
+              <form method="post" action="{{ url_for('reject_leave', id=item.id) }}">
+                {{ queue_context() }}
+                <label for="reason-{{ item.id }}">Reason for decline</label>
+                <input id="reason-{{ item.id }}" name="reason" required>
+                <button class="btn reject" type="submit">Decline</button>
+              </form>
+              {% elif kind == 'loan' %}
+              <form method="post" action="{{ url_for('approve_loan', id=item.id) }}">{{ queue_context() }}<button class="btn" type="submit">Approve &amp; Add to Balance</button></form>
+              <form method="post" action="{{ url_for('reject_loan', id=item.id) }}">
+                {{ queue_context() }}
+                <label for="reason-{{ item.id }}">Reason for decline</label>
+                <input id="reason-{{ item.id }}" name="reason" required>
+                <button class="btn reject" type="submit">Decline</button>
+              </form>
+              {% else %}
+              <form method="post" action="{{ url_for('review_loan_deduction_skip_request', request_id=item.id, action='approve') }}">{{ queue_context() }}<button class="btn" type="submit">Approve Skip</button></form>
+              <form method="post" action="{{ url_for('review_loan_deduction_skip_request', request_id=item.id, action='reject') }}">
+                {{ queue_context() }}
+                <label for="reason-{{ item.id }}">Reason for decline</label>
+                <input id="reason-{{ item.id }}" name="decision_note" maxlength="500" required>
+                <button class="btn reject" type="submit">Decline</button>
+              </form>
+              <a href="{{ url_for('payroll_loan_review', cutoff_start=item.cutoff_start) }}">Review cutoff</a>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p>No pending {{ title|lower }} for {{ company or 'all companies' }}.</p>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>

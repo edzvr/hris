@@ -194,10 +194,12 @@
   </div>
   <nav class="admin-priority-actions" aria-label="Priority admin workflows">
     <a href="{{ url_for('admin_attendance_corrections') }}" class="btn">Attendance Corrections: {{ pending_attendance_corrections|length }} pending (all companies)</a>
-    <a href="{{ '#pending-overtime' if pending_ot else url_for('holiday_ot_dashboard', company=selected_company or '', status='Pending') ~ '#ot-applications' }}" class="btn">OT Applications: {{ pending_ot }} pending</a>
-    <a href="{{ url_for('leave') }}#leave-history" class="btn">Leave Applications: {{ pending_leaves }} pending</a>
-    <a href="{{ url_for('loan') }}#pending-loan-applications" class="btn">Loan Applications: {{ pending_loans }} pending</a>
-    <a href="{{ '#pending-loan-skips' if pending_loan_skips|default([]) else url_for('payroll_loan_review', cutoff_start=cutoff_overview.start) }}" class="btn">Loan Skip Requests: {{ pending_loan_skips|default([])|length }} pending</a>
+    <a href="{{ url_for('admin_pending_requests', kind='overtime', company=selected_company or '') }}" class="btn">OT Applications: {{ pending_ot }} pending</a>
+    <a href="{{ url_for('admin_pending_requests', kind='leave', company=selected_company or '') }}" class="btn">Leave Applications: {{ pending_leaves }} pending</a>
+    <a href="{{ url_for('admin_pending_requests', kind='loan', company=selected_company or '') }}" class="btn">Loan Applications: {{ pending_loans }} pending</a>
+    <a href="{{ url_for('admin_pending_requests', kind='loan-skip', company=selected_company or '') }}" class="btn">Loan Skip Requests: {{ pending_loan_skips|default([])|length }} pending</a>
+    <a href="{{ url_for('government_portal_payment', company=selected_company or '') }}" class="btn">Monthly Gov Dues Guide</a>
+    <a href="{{ url_for('government_payment_due_dates', company=selected_company or '') }}" class="btn">Government Payment Due Dates</a>
   </nav>
   <p class="admin-priority-scope">Application counts cover all dates for {{ selected_company or 'all companies' }}; correction requests cover all companies. Review pages may show other companies.</p>
   {% if pending_attendance_corrections %}
@@ -238,9 +240,9 @@
     <p>Review these items regularly so attendance, payroll, and employee requests stay updated.</p>
     <div class="admin-actions-grid">
       <a href="{{ url_for('admin_attendance_corrections') }}" class="btn">Attendance corrections: {{ pending_attendance_corrections|length }} pending</a>
-      <a href="{{ '#pending-overtime' if pending_ot else url_for('holiday_ot_dashboard', company=selected_company or '', status='Pending') ~ '#ot-applications' }}" class="btn">Overtime requests: {{ pending_ot }} pending</a>
-      <a href="{{ url_for('leave') }}" class="btn">Leave requests: {{ pending_leaves }} pending</a>
-      <a href="{{ url_for('loan') }}" class="btn">Loan requests: {{ pending_loans }} pending</a>
+      <a href="{{ url_for('admin_pending_requests', kind='overtime', company=selected_company or '') }}" class="btn">Overtime requests: {{ pending_ot }} pending</a>
+      <a href="{{ url_for('admin_pending_requests', kind='leave', company=selected_company or '') }}" class="btn">Leave requests: {{ pending_leaves }} pending</a>
+      <a href="{{ url_for('admin_pending_requests', kind='loan', company=selected_company or '') }}" class="btn">Loan requests: {{ pending_loans }} pending</a>
       <a href="{{ url_for('evaluation_dashboard') }}" class="btn">Evaluation review: {{ pending_evaluations }} pending</a>
       <a href="{{ url_for('payroll_dashboard') }}" class="btn">Friday 10 PM: review payroll and approved OT</a>
     </div>

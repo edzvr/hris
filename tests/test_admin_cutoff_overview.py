@@ -1,6 +1,7 @@
 from datetime import date, datetime, time
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 import pytest
 
@@ -244,8 +245,149 @@ def test_dashboard_pending_queues_link_to_correct_review_period(cutoff_people):
     assert 'Emergency' in skip_page
     assert 'Exempt staff request' in skip_page
     assert 'Approve Skip' in skip_page
-    assert '/leave#leave-history' in links.hrefs
-    assert '/loan#pending-loan-applications' in links.hrefs
+    for kind in ('overtime', 'leave', 'loan', 'loan-skip'):
+        assert any(
+            urlsplit(href).path == f'/admin/pending-requests/{kind}'
+            and parse_qs(urlsplit(href).query).get('company') == ['Auto Expert']
+            for href in links.hrefs
+        )
+    assert any(
+        'company=Auto+Expert' in href and 'portal' in urlsplit(href).path
+        for href in links.hrefs
+    )
+    assert any(
+        urlsplit(href).path == '/admin/government-payment-due-dates'
+        and parse_qs(urlsplit(href).query).get('company') == ['Auto Expert']
+        for href in links.hrefs
+    )
     assert 'id="leave-history"' in client.get('/leave').get_data(as_text=True)
     assert 'id="pending-loan-applications"' in client.get('/loan').get_data(as_text=True)
     assert 'Other company correction' in client.get('/admin/attendance-corrections').get_data(as_text=True)
+
+
+def test_government_due_dates_month_rollover_company_and_access(cutoff_people):
+    admin_id, staff_id, _, _ = cutoff_people
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(admin_id)
+        session['_fresh'] = True
+
+    html = client.get('/admin/government-payment-due-dates?company=Trece-Uno&month=2026-12').get_data(as_text=True)
+    assert 'December 2026' in html and 'January 2027' in html
+    assert 'Jan 31, 2027' in html
+    assert html.count('Jan 15, 2027') == 2
+    assert 'Jan 09–15, 2027' in html
+    assert 'Reference only, not payment status' in html
+    assert 'transition arrangements' in html and 'Auto Expert</h2>' not in html
+    assert '/admin/government-contributions/portal?company=Trece-Uno&amp;month=2026-12' in html
+
+    february = client.get('/admin/government-payment-due-dates?month=2027-01').get_data(as_text=True)
+    assert 'Feb 28, 2027' in february and 'Feb 10, 2027' in february
+    assert 'Auto Expert</h2>' in february and 'have not been set' in february
+    auto = client.get('/admin/government-payment-due-dates?company=Auto+Expert&month=2026-12').get_data(as_text=True)
+    assert 'have not been set' in auto and 'Trece-Uno —' not in auto
+    historical = client.get('/admin/government-payment-due-dates?month=2025-12').get_data(as_text=True)
+    assert 'Historical schedule not configured' in historical
+    assert client.get('/admin/government-payment-due-dates?month=2026-13').status_code == 400
+    assert client.get('/admin/government-payment-due-dates?month=9999-12').status_code == 400
+    assert client.get('/admin/government-payment-due-dates?company=Invalid').status_code == 400
+    with client.session_transaction() as session:
+        session['_user_id'] = str(staff_id)
+    assert client.get('/admin/government-payment-due-dates').status_code == 403
+
+
+def test_priority_queues_show_only_pending_requests_for_selected_company_across_dates(cutoff_people):
+    admin_id, first_id, second_id, _ = cutoff_people
+    with app.app_context():
+        db.session.add_all([
+            OTApplication(employee_id=first_id, ot_date=date(2026, 9, 28), start_time=time(17),
+                          end_time=time(19), reason='Earlier Auto OT', status='Pending'),
+            OTApplication(employee_id=second_id, ot_date=date(2026, 9, 28), start_time=time(17),
+                          end_time=time(19), reason='Trece OT', status='Pending'),
+            OTApplication(employee_id=first_id, ot_date=TODAY, start_time=time(18),
+                          end_time=time(19), reason='Already reviewed OT', status='Approved'),
+            LeaveRequest(employee_id=first_id, start_date=TODAY, end_date=TODAY,
+                         days=1, leave_type='Vacation', reason='Auto leave', status='Pending'),
+            LeaveRequest(employee_id=second_id, start_date=TODAY, end_date=TODAY,
+                         days=1, leave_type='Vacation', reason='Trece leave', status='Pending'),
+            Loan(employee_id=second_id, amount=1000, date_needed=TODAY, reason='Trece loan', status='Pending'),
+            Loan(employee_id=first_id, amount=1000, date_needed=TODAY, reason='Approved loan', status='Approved'),
+            LoanDeductionSkipRequest(employee_id=first_id, cutoff_start=date(2026, 9, 26),
+                                     cutoff_end=date(2026, 10, 2), reason='Earlier skip', status='Pending'),
+            LoanDeductionSkipRequest(employee_id=second_id, cutoff_start=START,
+                                     cutoff_end=date(2026, 10, 9), reason='Trece skip', status='Pending'),
+        ])
+        db.session.commit()
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(admin_id)
+        session['_fresh'] = True
+    for kind, included, excluded, action in (
+        ('overtime', ('Earlier Auto OT', 'Work'), ('Trece OT', 'Already reviewed OT'), '/admin/ot_applications/'),
+        ('leave', ('Auto leave',), ('Trece leave',), '/approve_leave/'),
+        ('loan', ('Current cutoff', 'Outside cutoff'), ('Trece loan', 'Approved loan'), '/approve_loan/'),
+        ('loan-skip', ('Earlier skip', 'Emergency'), ('Trece skip',), '/loan/deduction-skip/'),
+    ):
+        response = client.get(f'/admin/pending-requests/{kind}?company=Auto+Expert')
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert 'Auto Expert' in html and 'all dates' in html
+        assert all(value in html for value in included)
+        assert all(value not in html for value in excluded)
+        assert action in html
+    both = client.get('/admin/pending-requests/overtime').get_data(as_text=True)
+    assert 'Earlier Auto OT' in both and 'Trece OT' in both
+    empty = client.get('/admin/pending-requests/loan?company=Trece-Uno').get_data(as_text=True)
+    assert 'Trece loan' in empty and 'Current cutoff' not in empty
+    assert client.get('/admin/pending-requests/leave?company=Invalid').status_code == 400
+    assert client.get('/admin/pending-requests/invalid').status_code == 404
+    with client.session_transaction() as session:
+        session['_user_id'] = str(first_id)
+    assert client.get('/admin/pending-requests/overtime').status_code == 403
+
+
+def test_review_from_pending_queue_returns_to_same_company(cutoff_people):
+    admin_id, first_id, _, _ = cutoff_people
+    with app.app_context():
+        db.session.add(LeaveRequest(
+            employee_id=first_id, start_date=TODAY, end_date=TODAY, days=1,
+            leave_type='Vacation', reason='Test leave', status='Pending',
+        ))
+        db.session.commit()
+        ids = {
+            'overtime': OTApplication.query.filter_by(employee_id=first_id, status='Pending').first().id,
+            'leave': LeaveRequest.query.filter_by(employee_id=first_id, status='Pending').first().id,
+            'loan': Loan.query.filter_by(employee_id=first_id, status='Pending').first().id,
+            'loan-skip': LoanDeductionSkipRequest.query.filter_by(employee_id=first_id, status='Pending').first().id,
+        }
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(admin_id)
+        session['_fresh'] = True
+    routes = {
+        'overtime': f'/admin/ot_applications/{ids["overtime"]}/reject',
+        'leave': f'/reject_leave/{ids["leave"]}',
+        'loan': f'/reject_loan/{ids["loan"]}',
+        'loan-skip': f'/loan/deduction-skip/{ids["loan-skip"]}/reject',
+    }
+    with patch('hris.send_notification_email'), patch('hris.send_leave_email'), \
+         patch('hris.send_loan_email'), patch('hris.resume_correction_payroll_updates'):
+        for kind, route in routes.items():
+            page = client.get(f'/admin/pending-requests/{kind}?company=Auto+Expert').get_data(as_text=True)
+            assert f'action="{route}"' in page
+            result = client.post(route, data={
+                'return_pending': '1', 'company': 'Auto Expert', 'reason': 'Test decision',
+                'decision_note': 'Test decision', 'cutoff_start': str(START),
+            })
+            assert result.status_code == 302
+            target = urlsplit(result.location)
+            assert target.path == f'/admin/pending-requests/{kind}'
+            assert parse_qs(target.query)['company'] == ['Auto Expert']
+            assert client.get(result.location).status_code == 200
+    with app.app_context():
+        for kind, model in (
+            ('overtime', OTApplication), ('leave', LeaveRequest),
+            ('loan', Loan), ('loan-skip', LoanDeductionSkipRequest),
+        ):
+            assert db.session.get(model, ids[kind]).status == 'Rejected'

@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -116,3 +117,99 @@ def test_no_record_and_recorded_absence_do_not_block_clock_in(staff_accounts):
         ))
     assert response.status_code == 200
     assert response.json['status'] == 'success'
+
+
+def test_duplicate_clockin_reports_conflict_without_overwriting_record(staff_accounts):
+    employee_id, _ = staff_accounts
+    with app.app_context():
+        db.session.add(Attendance(
+            employee_id=employee_id, date=date(2026, 3, 3), status='Present',
+            clock_in=datetime(2026, 3, 3, 8), clock_out=datetime(2026, 3, 3, 17),
+        ))
+        db.session.commit()
+    client = app.test_client()
+    sign_in(client, employee_id)
+    response = client.post(f'/attendance_api/{employee_id}', data=event(
+        employee_id, clockin='1', event_time='2026-03-03T08:01:00+08:00',
+    ))
+    assert response.json['status'] == 'warning'
+    assert response.json['code'] == 'attendance_already_exists'
+    assert response.json['clock_in'] == '2026-03-03T08:00:00'
+    assert response.json['clock_out'] == '2026-03-03T17:00:00'
+    with app.app_context():
+        record = Attendance.query.filter_by(employee_id=employee_id, date=date(2026, 3, 3)).one()
+        assert record.clock_in == datetime(2026, 3, 3, 8)
+        assert record.clock_out == datetime(2026, 3, 3, 17)
+
+
+def test_clockout_confirmation_and_repeat_report_recorded_times(staff_accounts):
+    employee_id, _ = staff_accounts
+    with app.app_context():
+        db.session.add(Attendance(
+            employee_id=employee_id, date=date(2026, 3, 3), status='Present',
+            clock_in=datetime(2026, 3, 3, 8),
+        ))
+        db.session.commit()
+    client = app.test_client()
+    sign_in(client, employee_id)
+    with patch('hris.notify_attendance_event'):
+        response = client.post(f'/attendance_api/{employee_id}', data=event(
+            employee_id, clockout='1', event_time='2026-03-03T17:00:00+08:00',
+        ))
+    assert response.json['status'] == 'success'
+    assert response.json['recorded_clock_in'] == '2026-03-03T08:00:00'
+    assert response.json['recorded_clock_out'] == '2026-03-03T17:00:00'
+    repeated = client.post(f'/attendance_api/{employee_id}', data=event(
+        employee_id, clockout='1', event_time='2026-03-03T17:01:00+08:00',
+    ))
+    assert repeated.json['code'] == 'attendance_clockout_exists'
+    assert repeated.json['clock_out'] == '2026-03-03T17:00:00'
+
+
+def test_duplicate_records_do_not_report_an_arbitrary_confirmed_time(staff_accounts):
+    employee_id, _ = staff_accounts
+    with app.app_context():
+        db.session.add_all([
+            Attendance(employee_id=employee_id, date=date(2026, 3, 3), status='Present',
+                       clock_in=datetime(2026, 3, 3, hour))
+            for hour in (8, 9)
+        ])
+        db.session.commit()
+    client = app.test_client()
+    sign_in(client, employee_id)
+    for action in ('clockin', 'clockout'):
+        response = client.post(f'/attendance_api/{employee_id}', data=event(
+            employee_id, event_time='2026-03-03T17:00:00+08:00', **{action: '1'},
+        ))
+        assert response.json['status'] == 'warning'
+        assert 'Multiple attendance records' in response.json['message']
+        assert 'clock_in' not in response.json
+        assert 'clock_out' not in response.json
+
+
+def test_dashboard_only_exposes_unambiguous_confirmed_times(staff_accounts):
+    employee_id, _ = staff_accounts
+    today = datetime.now(ZoneInfo('Asia/Manila')).date()
+    with app.app_context():
+        db.session.add(Attendance(
+            employee_id=employee_id, date=today, status='Present',
+            clock_in=datetime.combine(today, datetime.min.time()).replace(hour=8),
+            clock_out=datetime.combine(today, datetime.min.time()).replace(hour=17),
+        ))
+        db.session.commit()
+    client = app.test_client()
+    sign_in(client, employee_id)
+    page = client.get('/dashboard_staff')
+    assert page.status_code == 200
+    assert f'clockin: "{today.isoformat()}T08:00:00"' in page.get_data(as_text=True)
+    assert f'clockout: "{today.isoformat()}T17:00:00"' in page.get_data(as_text=True)
+
+    with app.app_context():
+        db.session.add(Attendance(
+            employee_id=employee_id, date=today, status='Present',
+            clock_in=datetime.combine(today, datetime.min.time()).replace(hour=9),
+        ))
+        db.session.commit()
+    page = client.get('/dashboard_staff').get_data(as_text=True)
+    assert 'clockin: ""' in page
+    assert 'clockout: ""' in page

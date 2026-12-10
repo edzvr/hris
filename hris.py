@@ -2062,6 +2062,46 @@ def gov_company_from_request():
     return company if company in ('Trece-Uno', 'Auto Expert') else ''
 
 
+def trece_government_due_dates(month):
+    payment_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    last_day = (payment_month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return {
+        'payment_month': payment_month,
+        'sss': last_day,
+        'philhealth': payment_month.replace(day=15),
+        'pagibig_start': payment_month.replace(day=9),
+        'pagibig_end': payment_month.replace(day=15),
+        'bir': payment_month.replace(day=15 if month.month == 12 else 10),
+    }
+
+
+@app.route('/admin/government-payment-due-dates')
+@login_required
+def government_payment_due_dates():
+    if current_user.role.lower() != 'admin':
+        return 'Access denied', 403
+    company = request.args.get('company', '').strip()
+    if company not in ('', 'Trece-Uno', 'Auto Expert'):
+        abort(400, 'Select a valid company.')
+    month_value = request.args.get('month', '')
+    if month_value:
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}', month_value):
+                raise ValueError
+            month = datetime.strptime(month_value, '%Y-%m').date()
+            if not 1901 <= month.year <= 9998:
+                raise ValueError
+        except ValueError:
+            abort(400, 'Select a valid contribution month.')
+    else:
+        today = datetime.now(ZoneInfo('Asia/Manila')).date()
+        month = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+    return render_template(
+        'government_payment_due_dates.html', company=company, month=month,
+        dates=trece_government_due_dates(month),
+    )
+
+
 def gov_id_digits(value):
     return re.sub(r'\D', '', str(value or ''))
 
@@ -5507,10 +5547,11 @@ def dashboard_staff():
 
     manila_now = datetime.now(ZoneInfo('Asia/Manila')).replace(tzinfo=None)
     today = manila_now.date()
-    today_log = Attendance.query.filter_by(
+    today_logs = Attendance.query.filter_by(
         employee_id=current_user.id,
         date=today
-    ).order_by(Attendance.clock_in.desc()).first()
+    ).order_by(Attendance.clock_in.desc()).all()
+    today_log = today_logs[0] if today_logs else None
     clocked_in = bool(today_log and today_log.clock_in and not today_log.clock_out)
     clock_in_iso = today_log.clock_in.isoformat() if clocked_in else ""
     worked_hours = 0.0
@@ -5554,6 +5595,9 @@ def dashboard_staff():
         bulletins=Bulletin.query.order_by(Bulletin.created_at.desc()).limit(5).all(),
         clocked_in=clocked_in,
         clock_in_iso=clock_in_iso,
+        today_clock_in=today_log.clock_in.isoformat() if len(today_logs) == 1 and today_log.clock_in else '',
+        today_clock_out=today_log.clock_out.isoformat() if len(today_logs) == 1 and today_log.clock_out else '',
+        attendance_today=today.isoformat(),
         worked_hours=worked_hours,
         insights=insights,
         peer_evaluation_pending=peer_evaluation_pending,
@@ -9564,7 +9608,7 @@ def decide_ot_application(application_id, action):
     if employee.is_archived or employee.registration_pending:
         flash('This employee is not active. Restore the account before reviewing overtime.', 'warning')
         return redirect(url_for('holiday_ot_dashboard'))
-    if str(application.status or '').strip().lower() != 'pending':
+    if str(application.status or 'Pending').strip().lower() != 'pending':
         abort(409, 'This OT application has already been decided.')
     application.status = 'Approved' if action == 'approve' else 'Rejected'
     application.decision_note = request.form.get('decision_note', '').strip() or None
@@ -9590,14 +9634,16 @@ def decide_ot_application(application_id, action):
             + (f' Admin note: {application.decision_note}' if application.decision_note else '')
         ),
     )
-    return redirect(url_for(
-        'holiday_ot_dashboard',
+    if request.form.get('return_pending') == '1':
+        flash(f'OT application {decision}.', 'success')
+    return redirect_after_pending_review(
+        'overtime', 'holiday_ot_dashboard',
         cutoff_start=request.form.get('cutoff_start') or None,
         company=request.form.get('company') or None,
         employee_id=request.form.get('employee_id') or None,
         employee_search=request.form.get('employee_search') or None,
         status=request.form.get('status') or None,
-    ))
+    )
 
 
 @app.route('/admin/ot_applications/bulk', methods=['POST'])
@@ -10172,6 +10218,9 @@ def attendance_api(employee_id):
             ):
                 return jsonify(
                     status="warning",
+                    code="attendance_already_exists",
+                    clock_in=day_logs[0].clock_in.isoformat() if day_logs[0].clock_in else None,
+                    clock_out=day_logs[0].clock_out.isoformat() if day_logs[0].clock_out else None,
                     message=(
                         "⚠️ An attendance record already exists for today. "
                         "Contact an admin if it needs correction."
@@ -10227,12 +10276,21 @@ def attendance_api(employee_id):
                 apply_overtime_details(log)
                 resume_correction_payroll_updates(employee_id, log.date, log.date)
                 result = dict(status="success", message="🔴 Clocked out successfully!",
-                              clocked_in=False, clock_in="", worked_hours=log.hours)
+                              clocked_in=False, clock_in="",
+                              recorded_clock_in=log.clock_in.isoformat(),
+                              recorded_clock_out=log.clock_out.isoformat(), worked_hours=log.hours)
                 save_attendance_sync_receipt(event_id, payload_hash, 'attendance', employee_id, result)
                 db.session.commit()
                 notify_attendance_event(emp, "clockout", event_now)
                 return jsonify(result)
             else:
+                if day_logs and day_logs[0].clock_out:
+                    return jsonify(
+                        status="warning", code="attendance_clockout_exists",
+                        clock_in=day_logs[0].clock_in.isoformat() if day_logs[0].clock_in else None,
+                        clock_out=day_logs[0].clock_out.isoformat(),
+                        message="Clock-out is already recorded. Contact an admin if it needs correction.",
+                    )
                 return jsonify(status="warning", message="⚠️ No active clock-in found.")
 
         return jsonify(status="error", message="Invalid request")
@@ -10713,6 +10771,51 @@ def admin_attendance_corrections():
     return render_template(
         'admin_attendance_corrections.html',
         corrections=corrections,
+    )
+
+
+def redirect_after_pending_review(kind, fallback, **values):
+    if request.form.get('return_pending') == '1':
+        return redirect(url_for(
+            'admin_pending_requests', kind=kind, company=request.form.get('company', ''),
+        ))
+    return redirect(url_for(fallback, **values))
+
+
+@app.route('/admin/pending-requests/<kind>')
+@login_required
+def admin_pending_requests(kind):
+    if current_user.role.lower() != 'admin':
+        return 'Access denied', 403
+    company = request.args.get('company', '').strip()
+    if company not in ('', 'Auto Expert', 'Trece-Uno'):
+        abort(400, 'Select a valid company.')
+    kinds = {
+        'overtime': (OTApplication, 'OT Applications', OTApplication.ot_date),
+        'leave': (LeaveRequest, 'Leave Applications', LeaveRequest.date_filed),
+        'loan': (Loan, 'Loan Applications', Loan.date_filed),
+        'loan-skip': (LoanDeductionSkipRequest, 'Loan Skip Requests', LoanDeductionSkipRequest.cutoff_start),
+    }
+    if kind not in kinds:
+        abort(404)
+    model, title, sort_date = kinds[kind]
+    query = model.query.join(Employee, model.employee_id == Employee.id).filter(
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+    )
+    if company == 'Trece-Uno':
+        query = query.filter(Employee.company.in_(['Trece', 'Trece-Uno']))
+    elif company:
+        query = query.filter(Employee.company == company)
+    if kind == 'overtime':
+        query = query.filter(db.func.lower(db.func.coalesce(model.status, 'pending')) == 'pending')
+    else:
+        query = query.filter(model.status == 'Pending')
+    items = query.order_by(sort_date, model.id).all()
+    return render_template(
+        'admin_pending_requests.html', kind=kind, title=title,
+        company=company, items=items,
+        ot_cutoffs={item.id: current_payroll_cutoff(item.ot_date)[0] for item in items}
+        if kind == 'overtime' else {},
     )
 
 
@@ -13881,7 +13984,7 @@ def approve_leave(id):
     except Exception:
         logger.exception("Failed to send leave approval email")
     flash("✅ Leave approved.", "success")
-    return redirect(url_for('dashboard_admin'))
+    return redirect_after_pending_review('leave', 'dashboard_admin')
 
 
 @app.route('/reject_leave/<int:id>', methods=['POST'])
@@ -13906,7 +14009,7 @@ def reject_leave(id):
     except Exception:
         logger.exception("Failed to send leave rejection email")
     flash("❌ Leave request rejected.", "danger")
-    return redirect(url_for('dashboard_admin'))
+    return redirect_after_pending_review('leave', 'dashboard_admin')
 
 # ------------------ LOAN ------------------
 def apply_approved_loan_balance(loan_record):
@@ -13989,7 +14092,7 @@ def review_loan_request(loan_id, decision):
     loan_record = Loan.query.filter_by(id=loan_id).with_for_update().first_or_404()
     if loan_record.status != 'Pending' or loan_record.balance_applied:
         flash('This loan has already been reviewed. Its balance was not changed.', 'warning')
-        return redirect(url_for('loan'))
+        return redirect_after_pending_review('loan', 'loan')
     reason = request.form.get('reason', '').strip()
     if decision == 'Rejected' and not reason:
         flash('Enter a reason for declining this loan.', 'danger')
@@ -14049,7 +14152,7 @@ def review_loan_request(loan_id, decision):
         flash('Agreement draft generated. Review and issue it from HR Documents before sending it to the employee.', 'info')
     else:
         flash('Loan request declined. No amount was added to the employee balance.', 'success')
-    return redirect(url_for('loan'))
+    return redirect_after_pending_review('loan', 'loan')
 
 
 @app.route('/approve_loan/<int:id>', methods=['POST'])
@@ -14162,9 +14265,9 @@ def review_loan_deduction_skip_request(request_id, action):
         return redirect(url_for('payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat()))
     if skip_request.status != 'Pending':
         flash('This skip request was already reviewed.', 'warning')
-        return redirect(url_for(
-            'payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat(),
-        ))
+        return redirect_after_pending_review(
+            'loan-skip', 'payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat(),
+        )
     decision_note = request.form.get('decision_note', '').strip()
     if action == 'reject' and not decision_note:
         flash('Enter a reason for declining this skip request.', 'danger')
@@ -14215,9 +14318,9 @@ def review_loan_deduction_skip_request(request_id, action):
         else 'Loan deduction skip request declined.',
         'success' if action == 'approve' else 'info',
     )
-    return redirect(url_for(
-        'payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat(),
-    ))
+    return redirect_after_pending_review(
+        'loan-skip', 'payroll_loan_review', cutoff_start=skip_request.cutoff_start.isoformat(),
+    )
 
 
 @app.route('/loan', methods=['GET','POST'])

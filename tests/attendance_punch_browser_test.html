@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Attendance punch regression test</title>
+<p id="result">Running</p>
+<p id="offline-attendance-status"></p>
+<script>
+  const originalAccount = localStorage.getItem('hris.offline.account');
+  const ids = ['test-punch-confirmed', 'test-punch-pending', 'test-punch-other', 'test-punch-day'];
+  let stall = false;
+  window.fetch = async (url, options) => {
+    if (stall) return new Promise(() => {});
+    return new Response(JSON.stringify({
+      status: 'success', clocked_in: true, clock_in: options.body.get('event_time')
+    }), { headers: { 'Content-Type': 'application/json' } });
+  };
+</script>
+<script src="../static/attendance-offline.js"></script>
+<script>
+  async function run() {
+    const service = window.HrisOfflineAttendance;
+    const keys = id => Object.keys(localStorage).filter(key => key.startsWith('hris.offline.event.' + id + '.'));
+    const assert = (condition, message) => { if (!condition) throw new Error(message); };
+    try {
+      service.configure(ids[0], 'Test');
+      const synced = new Promise(resolve => window.addEventListener('hris-attendance-synced', resolve, { once: true }));
+      const now = new Date().toISOString();
+      const first = await service.submitPunch({ clockin: '1', event_time: now });
+      assert(first.state === 'pending', 'first punch must be provisional');
+      await synced;
+      const confirmed = await service.submitPunch({ clockin: '1', event_time: new Date().toISOString() });
+      assert(confirmed.state === 'confirmed' && confirmed.time === now && keys(ids[0]).length === 0,
+        'confirmed repeat must use the recorded time and create no event');
+      assert(service.punchMessage(confirmed).includes(service.punchTime(now)), 'confirmed message needs the recorded time');
+
+      stall = true;
+      service.configure(ids[1], 'Test pending');
+      const [one, two] = await Promise.all([
+        service.submitPunch({ clockin: '1', event_time: now }),
+        service.submitPunch({ clockin: '1', event_time: now })
+      ]);
+      assert(one.state === 'pending' && two.state === 'pending' && keys(ids[1]).length === 1,
+        'rapid repeats must retain one provisional event');
+      assert(service.punchMessage(two).includes('Waiting for server confirmation'), 'pending must not claim confirmation');
+      const saved = JSON.parse(localStorage.getItem(keys(ids[1])[0]));
+      saved.error = 'Internal server error';
+      localStorage.setItem(keys(ids[1])[0], JSON.stringify(saved));
+      const failed = await service.submitPunch({ clockin: '1', event_time: now });
+      assert(service.punchMessage(failed).includes('Needs attention: Internal server error'),
+        'failed pending entry must show its error');
+      await service.submitPunch({ clockout: '1', event_time: now });
+      assert(keys(ids[1]).length === 2, 'pending clock-in must not prevent clock-out');
+      service.restore();
+      const restored = await service.submitPunch({ clockin: '1', event_time: now });
+      assert(restored.state === 'pending' && keys(ids[1]).length === 2, 'reload must preserve pending state');
+
+      service.configure(ids[2], 'Other test account');
+      const other = await service.submitPunch({ clockin: '1', event_time: now });
+      assert(other.state === 'pending' && keys(ids[2]).length === 1, 'accounts must be isolated');
+
+      service.configure(ids[3], 'Day test');
+      await service.submitPunch({ clockin: '1', event_time: '2026-03-03T16:30:00Z' });
+      await service.submitPunch({ clockin: '1', event_time: '2026-03-04T00:00:00Z' });
+      assert(keys(ids[3]).length === 1, 'same Manila day must deduplicate');
+      await service.submitPunch({ clockin: '1', event_time: '2026-03-03T15:59:00Z' });
+      assert(keys(ids[3]).length === 2, 'Manila midnight must start a new day');
+      document.getElementById('result').textContent = 'PASS';
+    } catch (error) {
+      document.getElementById('result').textContent = 'FAIL: ' + error.message;
+    } finally {
+      ids.forEach(id => {
+        keys(id).forEach(key => localStorage.removeItem(key));
+        localStorage.removeItem('hris.offline.confirmed.' + id);
+      });
+      if (originalAccount === null) localStorage.removeItem('hris.offline.account');
+      else localStorage.setItem('hris.offline.account', originalAccount);
+    }
+  }
+  run();
+</script>
