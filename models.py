@@ -207,6 +207,37 @@ class Employee(db.Model, UserMixin):
         return " ".join(part for part in name_parts if part)
 
 
+class MedicalAssistanceRequest(db.Model):
+    __tablename__ = "medical_assistance_requests"
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False, index=True)
+    category = db.Column(db.String(20), nullable=False)
+    requested_amount = db.Column(db.Numeric(12, 2), nullable=False)
+    approved_amount = db.Column(db.Numeric(12, 2), nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="Pending")
+    approval_year = db.Column(db.Integer, nullable=True)
+    submitted_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=True)
+    decision_note = db.Column(db.String(300), nullable=True)
+    employee = db.relationship("Employee", foreign_keys=[employee_id])
+    documents = db.relationship(
+        "MedicalAssistanceDocument", backref="application", cascade="all, delete-orphan",
+        order_by="MedicalAssistanceDocument.id",
+    )
+
+
+class MedicalAssistanceDocument(db.Model):
+    __tablename__ = "medical_assistance_documents"
+    id = db.Column(db.Integer, primary_key=True)
+    application_id = db.Column(db.Integer, db.ForeignKey("medical_assistance_requests.id"), nullable=False, index=True)
+    kind = db.Column(db.String(30), nullable=False)
+    original_filename = db.Column(db.String(255), nullable=False)
+    content_type = db.Column(db.String(30), nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
+    content = db.deferred(db.Column(db.LargeBinary, nullable=False))
+
+
 class JobDescriptionOption(db.Model):
     __tablename__ = "job_description_options"
 

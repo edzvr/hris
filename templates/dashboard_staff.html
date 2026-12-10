@@ -44,6 +44,10 @@
 
         .loan-balance-card { border-left: 5px solid #1f7fdf; }
         .loan-balance-amount { font-size: 1.8rem; margin: 6px 0 10px; }
+        .medical-policy { border-left: 5px solid #238b63; }
+        .medical-policy summary { cursor:pointer; font-weight:700; min-height:44px; }
+        .medical-policy p, .medical-policy li { line-height:1.5; }
+        .medical-policy h3 { margin-bottom:4px; }
 
         .stats { display:flex; justify-content:space-around; text-align:center; margin:20px; }
         .stats .card { width:22%; }
@@ -414,6 +418,33 @@
         {% endif %}
         <a href="{{ url_for('loan', employee_id=current_user.id) }}" class="btn btn-primary">View Loan Details</a>
     </section>
+
+    {% if config.MEDICAL_ASSISTANCE_STAFF_ENABLED %}
+    <section class="container card dashboard-section medical-policy" aria-label="Medical assistance policy">
+        <details>
+            <summary>Medical Assistance: hanggang PHP 10,000 bawat taon</summary>
+            <p>Maaaring humiling ng tulong para sa sakit o aksidente, pagpapasalamin, at dental care gaya ng bunot, pasta, at paglilinis ng ngipin.</p>
+            <p><strong>Iisang limit na hanggang PHP 10,000 bawat empleyado kada calendar year</strong> para sa pinagsamang medical, optical at dental assistance. Para ito sa regular staff na may isang taong serbisyo mula Date Started. Hindi ito automatic: kailangan ang tamang proseso, kumpletong dokumento, Admin approval, at available na pondo.</p>
+            <h3>Kung nagkasakit</h3>
+            <ul>
+                <li>Medical certificate mula sa licensed doctor</li>
+                <li>Original na reseta ng gamot</li>
+                <li>Resibo ng gamot o check-up</li>
+                <li>Fit to Work clearance bago bumalik sa trabaho</li>
+            </ul>
+            <h3>Kung naaksidente</h3>
+            <ul>
+                <li>Police report</li>
+                <li>Medical certificate</li>
+                <li>Resibo ng gamutan o laboratory</li>
+                <li>Fit to Work clearance bago bumalik sa trabaho</li>
+            </ul>
+            <p>Para sa pagpapasalamin o dental care, kailangan ng resibo; maaari ring humingi ang HR ng iba pang dokumento. Hindi sakop ang ibang cosmetic at non-essential procedures.</p>
+            <p>Ang approved amount ay ibabawas sa limit ng taon ng approval. Ang approval ay hindi pa nangangahulugang naibigay na ang pera.</p>
+            <a href="{{ url_for('medical_assistance') }}" class="btn btn-primary">Medical Assistance Application</a>
+        </details>
+    </section>
+    {% endif %}
 
     <section class="container card dashboard-section" aria-label="Company reminders">
         <h2>Company reminders</h2>

@@ -49,6 +49,25 @@ def test_staff_dashboard_loan_card_without_balance():
     assert 'You have no outstanding loan.' in card
 
 
+def test_staff_dashboard_shows_combined_medical_optical_dental_policy(monkeypatch):
+    monkeypatch.setitem(app.config, 'MEDICAL_ASSISTANCE_STAFF_ENABLED', True)
+    html = render_dashboard(0.0, 500.0)
+    policy = html[html.index('aria-label="Medical assistance policy"'):html.index('aria-label="Company reminders"')]
+    assert '<details>' in policy and 'PHP 10,000 bawat empleyado kada calendar year' in policy
+    assert 'pinagsamang medical, optical at dental assistance' in policy
+    assert 'pagpapasalamin' in policy and 'bunot, pasta, at paglilinis ng ngipin' in policy
+    assert 'Admin approval' in policy and 'available na pondo' in policy
+    assert 'Police report' in policy and 'Fit to Work clearance' in policy
+    assert 'medical-assistance' in policy and 'taon ng approval' in policy
+
+
+def test_staff_dashboard_hides_medical_policy_when_disabled(monkeypatch):
+    monkeypatch.setitem(app.config, 'MEDICAL_ASSISTANCE_STAFF_ENABLED', False)
+    html = render_dashboard(0.0, 500.0)
+    assert 'aria-label="Medical assistance policy"' not in html
+    assert '/medical-assistance' not in html
+
+
 def test_staff_dashboard_puts_clock_and_shortcuts_first_for_mobile():
     html = render_dashboard(0.0, 500.0)
     order = [html.index(marker) for marker in (

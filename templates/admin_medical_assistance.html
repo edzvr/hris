@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Medical Assistance Review</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
+  <style>
+    body { font:16px/1.5 Arial,sans-serif; margin:0; padding:16px; background:#f1f5f3; color:#243247; }
+    main { max-width:1000px; margin:auto; }
+    section, article { background:white; padding:18px; margin:12px 0; border-radius:10px; }
+    label { display:block; margin:8px 0; font-weight:bold; }
+    input, select, button { box-sizing:border-box; max-width:100%; min-height:44px; padding:8px; font:inherit; }
+    button { background:#1f6f43; color:white; border:0; border-radius:6px; cursor:pointer; }
+    .message { padding:12px; background:#fff4d8; }
+    .actions { display:flex; flex-wrap:wrap; gap:16px; }
+    .actions form { flex:1 1 270px; }
+    a { overflow-wrap:anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <a href="{{ url_for('dashboard_admin', company=company) }}">Back to Admin Dashboard</a>
+  <section>
+    <h1>Medical Assistance Review</h1>
+    {% if not config.MEDICAL_ASSISTANCE_STAFF_ENABLED %}
+    <p>Staff access is disabled. To enable it later, set MEDICAL_ASSISTANCE_STAFF_ENABLED=true in the application environment.</p>
+    {% endif %}
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}<p class="message" role="status">{{ message }}</p>{% endfor %}
+    {% endwith %}
+    <p>Confidential medical documents: access only for authorized review. Approval uses the {{ year }} limit and does not record payment. Verify the documents, availability of funds, and any assistance not recorded in HRIS before deciding.</p>
+    <form method="get">
+      <label>Company
+        <select name="company">
+          <option value="" {% if not company %}selected{% endif %}>All companies</option>
+          <option value="Trece-Uno" {% if company == 'Trece-Uno' %}selected{% endif %}>Trece-Uno</option>
+          <option value="Auto Expert" {% if company == 'Auto Expert' %}selected{% endif %}>Auto Expert</option>
+        </select>
+      </label>
+      <button type="submit">Show</button>
+    </form>
+  </section>
+  {% for item in applications %}
+  <article>
+    <h2>{{ item.employee.full_name() }} — {{ categories[item.category][0] }}</h2>
+    <p>{{ item.employee.company }} · {{ item.status }} · Requested PHP {{ item.requested_amount|currency }}</p>
+    <p>{{ year }} recorded remaining: PHP {{ remaining[item.employee_id]|currency }}{% if item.approved_amount is not none %} · Approved PHP {{ item.approved_amount|currency }} in {{ item.approval_year }}{% endif %}</p>
+    <p>Documents:
+      {% for document in item.documents %}<a href="{{ url_for('medical_assistance_document', document_id=document.id) }}">{{ labels[document.kind] }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
+    {% if item.decision_note %}<p>Decision note: {{ item.decision_note }}</p>{% endif %}
+    {% if item.status == 'Pending' %}
+    <div class="actions">
+      <form method="post" action="{{ url_for('review_medical_assistance', application_id=item.id, action='approve', company=company) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Approved amount (PHP) <input name="approved_amount" type="number" min="0.01" step="0.01" max="{{ item.requested_amount }}" required></label>
+        <button type="submit">Approve</button>
+      </form>
+      <form method="post" action="{{ url_for('review_medical_assistance', application_id=item.id, action='reject', company=company) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Rejection reason <input name="decision_note" maxlength="300" required></label>
+        <button type="submit">Reject</button>
+      </form>
+    </div>
+    {% endif %}
+  </article>
+  {% else %}<section>No medical assistance applications.</section>{% endfor %}
+</main>
+</body>
+</html>

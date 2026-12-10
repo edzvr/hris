@@ -198,6 +198,7 @@
     <a href="{{ url_for('admin_pending_requests', kind='leave', company=selected_company or '') }}" class="btn">Leave Applications: {{ pending_leaves }} pending</a>
     <a href="{{ url_for('admin_pending_requests', kind='loan', company=selected_company or '') }}" class="btn">Loan Applications: {{ pending_loans }} pending</a>
     <a href="{{ url_for('admin_pending_requests', kind='loan-skip', company=selected_company or '') }}" class="btn">Loan Skip Requests: {{ pending_loan_skips|default([])|length }} pending</a>
+    <a href="{{ url_for('admin_medical_assistance', company=selected_company or '') }}" class="btn">Medical Assistance Review</a>
     <a href="{{ url_for('government_portal_payment', company=selected_company or '') }}" class="btn">Monthly Gov Dues Guide</a>
     <a href="{{ url_for('government_payment_due_dates', company=selected_company or '') }}" class="btn">Government Payment Due Dates</a>
   </nav>

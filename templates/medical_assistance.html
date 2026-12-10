@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Medical Assistance</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
+  <style>
+    body { font:16px/1.5 Arial,sans-serif; margin:0; padding:16px; background:#f1f5f3; color:#243247; }
+    main { max-width:860px; margin:auto; }
+    section { background:white; padding:18px; margin:12px 0; border-radius:10px; }
+    label { display:block; margin:14px 0; font-weight:bold; }
+    input, select, button { box-sizing:border-box; max-width:100%; min-height:44px; padding:8px; font:inherit; }
+    input:not([type=file]), select { width:100%; }
+    button { background:#1f6f43; color:white; border:0; border-radius:6px; cursor:pointer; }
+    .message { padding:12px; background:#fff4d8; }
+    .request { border-top:1px solid #d5dfd8; padding:10px 0; }
+    .medical-document[hidden] { display:none; }
+    a { overflow-wrap:anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <a href="{{ url_for('dashboard_staff') }}">Bumalik sa Dashboard</a>
+  <section>
+    <h1>Medical Assistance</h1>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}<p class="message" role="status">{{ message }}</p>{% endfor %}
+    {% endwith %}
+    <p>Hanggang <strong>PHP 10,000 kada calendar year</strong> para sa pinagsamang medical, salamin at dental. Sa taon ng Admin approval ibinabawas ang approved amount.</p>
+    <p><strong>{{ year }} recorded balance: PHP {{ remaining|currency }}</strong>. Pending requests ay hindi pa bawas. HRIS-recorded approvals lamang ang kasama; kumpirmahin sa HR ang ibang naunang assistance.</p>
+    <p>Para sa regular staff na may isang taong serbisyo mula Date Started. Approval ay hindi pa nangangahulugang naibigay na ang pera; subject din ito sa pondo at Admin evaluation.</p>
+  </section>
+  <section>
+    <h2>Mag-apply</h2>
+    {% if not eligible %}
+    <p>Hindi pa eligible batay sa employment status o Date Started sa HRIS. Makipag-ugnayan sa HR kung kailangang itama ang record.</p>
+    {% elif remaining <= 0 %}
+    <p>Nagamit na ang recorded annual limit. Makipag-ugnayan sa HR.</p>
+    {% else %}
+    <p>Mag-upload ng malinaw na PDF, JPG o PNG, hanggang 5 MB bawat file. Para sa maraming pahina ng parehong dokumento, pagsamahin sa isang PDF. Isumite rin sa HR ang original na reseta.</p>
+    <p>Sensitibo ang mga dokumento; ikaw at authorized Admin lamang ang makaka-access. Huwag maglagay ng diagnosis sa filename.</p>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Uri ng assistance
+        <select name="category" id="medical-category" required>
+          {% for key, value in categories.items() %}<option value="{{ key }}">{{ value[0] }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Halagang hinihingi (PHP)
+        <input type="number" name="amount" min="0.01" max="1000000" step="0.01" required>
+      </label>
+      {% for kind, label in labels.items() %}
+      <label class="medical-document" data-categories="{% for key, value in categories.items() if kind in value[1] %}{{ key }} {% endfor %}">
+        {{ label }} <input type="file" name="{{ kind }}" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
+      </label>
+      {% endfor %}
+      <button type="submit">I-submit sa Admin</button>
+    </form>
+    {% endif %}
+  </section>
+  <section>
+    <h2>Mga application ko</h2>
+    {% for item in applications %}
+    <article class="request">
+      <strong>{{ categories[item.category][0] }} — {{ item.status }}</strong>
+      <p>Requested: PHP {{ item.requested_amount|currency }}{% if item.approved_amount is not none %} · Approved: PHP {{ item.approved_amount|currency }} ({{ item.approval_year }}){% endif %}</p>
+      {% if item.decision_note %}<p>Admin: {{ item.decision_note }}</p>{% endif %}
+      {% for document in item.documents %}<a href="{{ url_for('medical_assistance_document', document_id=document.id) }}">{{ labels[document.kind] }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+    </article>
+    {% else %}<p>Wala pang application.</p>{% endfor %}
+  </section>
+</main>
+<script>
+  const category = document.getElementById('medical-category');
+  if (category) {
+    function updateMedicalDocuments() {
+      document.querySelectorAll('.medical-document').forEach(function (field) {
+        const required = field.dataset.categories.trim().split(/\s+/).includes(category.value);
+        field.hidden = !required;
+        field.querySelector('input').required = required;
+      });
+    }
+    category.addEventListener('change', updateMedicalDocuments);
+    updateMedicalDocuments();
+  }
+</script>
+</body>
+</html>

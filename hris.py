@@ -14,6 +14,7 @@ import struct
 from math import isfinite
 from datetime import datetime, date, timedelta, time, timezone
 from zoneinfo import ZoneInfo
+from PIL import Image as PILImage, UnidentifiedImageError
 from flask import Flask, abort, render_template, render_template_string, request, redirect, url_for, flash, send_file, jsonify, send_from_directory, has_request_context, session
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
@@ -22,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from flask_login import LoginManager, login_user, login_required, logout_user, current_user
 from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.errors import PdfReadError
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename 
 from werkzeug.http import dump_options_header, parse_options_header
@@ -148,6 +150,9 @@ if database_url.startswith('postgres://'):
     database_url = database_url.replace('postgres://', 'postgresql+psycopg2://', 1)
 app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['MEDICAL_ASSISTANCE_STAFF_ENABLED'] = os.environ.get(
+    'MEDICAL_ASSISTANCE_STAFF_ENABLED', 'false'
+).strip().lower() == 'true'
 app.config['UPLOAD_FOLDER'] = os.environ.get('UPLOAD_FOLDER', os.path.join(basedir, 'static', 'uploads'))
 app.config['FILES_FOLDER'] = os.environ.get('FILES_FOLDER', os.path.join(basedir, 'static', 'files'))
 app.config['MAIL_SERVER'] = os.environ.get('MAIL_SERVER', '')
@@ -326,6 +331,8 @@ from models import (
     Bulletin,
     Payroll,
     EmployeeLiability,
+    MedicalAssistanceRequest,
+    MedicalAssistanceDocument,
     EmployerTaxProfile,
     RedemptionHistory,
     IncidentReport,
@@ -1695,6 +1702,7 @@ def stamp_download_response(response):
         'download_hr_template',
         'view_hr_document_attachment',
         'view_wet_signed_hr_document',
+        'medical_assistance_document',
     }
     if (
         not is_attachment
@@ -8524,6 +8532,285 @@ def email_hr_document_to_company(document):
         flash(f'Document issued, but the PDF email failed for {failures} company recipient(s). Print it from HRIS.', 'warning')
     else:
         flash('Company PDF emails accepted for delivery. Check the company inboxes.', 'success')
+
+
+MEDICAL_ASSISTANCE_LIMIT = Decimal('10000.00')
+MEDICAL_DOCUMENT_LIMIT = 5 * 1024 * 1024
+MEDICAL_CATEGORIES = {
+    'illness': ('Sakit', ('certificate', 'prescription', 'receipt', 'fit_to_work')),
+    'accident': ('Aksidente', ('police_report', 'certificate', 'receipt', 'fit_to_work')),
+    'optical': ('Salamin', ('receipt',)),
+    'dental': ('Dental', ('receipt',)),
+}
+MEDICAL_DOCUMENT_LABELS = {
+    'certificate': 'Medical certificate',
+    'prescription': 'Reseta',
+    'receipt': 'Resibo',
+    'fit_to_work': 'Fit to Work clearance',
+    'police_report': 'Police report',
+}
+
+
+def medical_assistance_csrf():
+    return session.setdefault('medical_assistance_csrf', secrets.token_urlsafe(32))
+
+
+def medical_assistance_check_csrf():
+    if not secrets.compare_digest(
+        medical_assistance_csrf().encode(), request.form.get('csrf_token', '').encode()
+    ):
+        abort(400, 'Invalid medical assistance form.')
+
+
+def medical_assistance_eligible(employee, today):
+    if employee.is_archived or employee.registration_pending:
+        return False
+    if (str(employee.employment_status or '').strip().casefold() != 'regular'
+            or not employee.date_started or employee.date_started > today):
+        return False
+    try:
+        anniversary = employee.date_started.replace(year=employee.date_started.year + 1)
+    except ValueError:
+        anniversary = date(employee.date_started.year + 1, 3, 1)
+    return anniversary <= today
+
+
+def medical_assistance_remaining(employee_id, year):
+    approved = db.session.query(db.func.sum(MedicalAssistanceRequest.approved_amount)).filter(
+        MedicalAssistanceRequest.employee_id == employee_id,
+        MedicalAssistanceRequest.status == 'Approved',
+        MedicalAssistanceRequest.approval_year == year,
+    ).scalar()
+    return MEDICAL_ASSISTANCE_LIMIT - (approved or Decimal('0.00'))
+
+
+def medical_assistance_amount(raw):
+    if len(raw) > 16:
+        raise ValueError('Enter a valid amount.')
+    try:
+        amount = Decimal(raw)
+        if not amount.is_finite() or amount <= 0 or amount > Decimal('1000000') or amount != amount.quantize(Decimal('.01')):
+            raise ValueError('Enter a valid amount with at most two decimal places.')
+    except InvalidOperation as error:
+        raise ValueError('Enter a valid amount.') from error
+    return amount
+
+
+def medical_assistance_upload(upload):
+    if not upload or not upload.filename:
+        raise ValueError('Upload all required documents.')
+    content = upload.stream.read(MEDICAL_DOCUMENT_LIMIT + 1)
+    if len(content) > MEDICAL_DOCUMENT_LIMIT:
+        raise ValueError('Each document must be 5 MB or smaller.')
+    if content.startswith(b'%PDF-'):
+        try:
+            reader = PdfReader(io.BytesIO(content))
+            if reader.is_encrypted or not reader.pages:
+                raise ValueError('Upload a readable, unencrypted PDF.')
+        except (ValueError, OSError, PdfReadError, RecursionError) as error:
+            raise ValueError('Upload a readable, unencrypted PDF.') from error
+        extension, content_type = '.pdf', 'application/pdf'
+    else:
+        try:
+            with PILImage.open(io.BytesIO(content)) as image:
+                if image.format not in ('JPEG', 'PNG') or image.width * image.height > 20000000:
+                    raise ValueError('Upload a PDF, JPG or PNG image up to 20 megapixels.')
+                image_format = image.format
+                image.verify()
+        except (UnidentifiedImageError, OSError, PILImage.DecompressionBombError) as error:
+            raise ValueError('Upload a valid PDF, JPG or PNG image.') from error
+        extension, content_type = ('.jpg', 'image/jpeg') if image_format == 'JPEG' else ('.png', 'image/png')
+    base = os.path.splitext(secure_filename(upload.filename))[0][:180] or 'document'
+    return base + extension, content, content_type
+
+
+def read_medical_assistance_document(document):
+    content = document.content
+    if len(content) > MEDICAL_DOCUMENT_LIMIT or hashlib.sha256(content).hexdigest() != document.sha256:
+        raise ValueError('Document checksum mismatch')
+    return content
+
+
+@app.route('/medical-assistance', methods=['GET', 'POST'])
+@login_required
+def medical_assistance():
+    if 'admin' in str(current_user.role or '').lower():
+        return redirect(url_for('admin_medical_assistance'))
+    if not app.config['MEDICAL_ASSISTANCE_STAFF_ENABLED']:
+        abort(404)
+    today = datetime.now(ZoneInfo('Asia/Manila')).date()
+    eligible = medical_assistance_eligible(current_user, today)
+    if request.method == 'POST':
+        medical_assistance_check_csrf()
+        lock_attendance_employee(current_user.id)
+        employee = db.session.get(Employee, current_user.id)
+        db.session.refresh(employee)
+        if not medical_assistance_eligible(employee, today):
+            db.session.rollback()
+            flash('Para lamang ito sa regular staff na may isang taong serbisyo mula Date Started. Makipag-ugnayan sa HR kung mali ang record.', 'warning')
+            return redirect(url_for('medical_assistance'))
+        category = request.form.get('category', '')
+        if category not in MEDICAL_CATEGORIES:
+            abort(400, 'Select a valid assistance category.')
+        try:
+            amount = medical_assistance_amount(request.form.get('amount', '').strip())
+            if medical_assistance_remaining(current_user.id, today.year) <= 0:
+                raise ValueError('Nagamit na ang recorded annual limit. Makipag-ugnayan sa HR.')
+            uploads = [
+                (kind, medical_assistance_upload(request.files.get(kind)))
+                for kind in MEDICAL_CATEGORIES[category][1]
+            ]
+        except ValueError as error:
+            db.session.rollback()
+            flash(str(error), 'warning')
+            return redirect(url_for('medical_assistance'))
+        try:
+            application = MedicalAssistanceRequest(
+                employee_id=current_user.id, category=category, requested_amount=amount, status='Pending',
+            )
+            db.session.add(application)
+            db.session.flush()
+            for kind, (original, content, content_type) in uploads:
+                db.session.add(MedicalAssistanceDocument(
+                    application_id=application.id, kind=kind, content=content,
+                    original_filename=original, content_type=content_type,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                ))
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            logger.exception('Could not save medical assistance application.')
+            flash('Hindi na-save ang application. Subukan muli o makipag-ugnayan sa HR.', 'danger')
+            return redirect(url_for('medical_assistance'))
+        flash('Naipasa ang application para sa Admin review. Hindi pa ito approved o bayad.', 'success')
+        return redirect(url_for('medical_assistance'))
+    applications = MedicalAssistanceRequest.query.filter_by(employee_id=current_user.id).order_by(
+        MedicalAssistanceRequest.id.desc()
+    ).all()
+    return render_template(
+        'medical_assistance.html', eligible=eligible, applications=applications, year=today.year,
+        remaining=medical_assistance_remaining(current_user.id, today.year),
+        categories=MEDICAL_CATEGORIES, labels=MEDICAL_DOCUMENT_LABELS, csrf_token=medical_assistance_csrf(),
+    )
+
+
+@app.route('/admin/medical-assistance', methods=['GET'])
+@login_required
+def admin_medical_assistance():
+    if not can_manage_admin_payroll(current_user):
+        return 'Access denied', 403
+    company = request.args.get('company', '').strip()
+    if company not in ('', 'Trece-Uno', 'Auto Expert'):
+        abort(400, 'Select a valid company.')
+    query = MedicalAssistanceRequest.query.join(Employee, MedicalAssistanceRequest.employee_id == Employee.id)
+    if company == 'Trece-Uno':
+        query = query.filter(Employee.company.in_(['Trece', 'Trece-Uno']))
+    elif company:
+        query = query.filter(Employee.company == company)
+    applications = query.order_by(MedicalAssistanceRequest.id.desc()).all()
+    year = datetime.now(ZoneInfo('Asia/Manila')).year
+    return render_template(
+        'admin_medical_assistance.html', applications=applications, company=company, year=year,
+        remaining={item.employee_id: medical_assistance_remaining(item.employee_id, year) for item in applications},
+        categories=MEDICAL_CATEGORIES, labels=MEDICAL_DOCUMENT_LABELS, csrf_token=medical_assistance_csrf(),
+    )
+
+
+@app.route('/admin/medical-assistance/<int:application_id>/<action>', methods=['POST'])
+@login_required
+def review_medical_assistance(application_id, action):
+    if not can_manage_admin_payroll(current_user):
+        return 'Access denied', 403
+    company = request.args.get('company', '').strip()
+    if company not in ('', 'Trece-Uno', 'Auto Expert'):
+        abort(400, 'Select a valid company.')
+    medical_assistance_check_csrf()
+    if action not in ('approve', 'reject'):
+        abort(404)
+    application = db.session.get(MedicalAssistanceRequest, application_id)
+    if application is None:
+        abort(404)
+    lock_attendance_employee(application.employee_id)
+    db.session.refresh(application)
+    if application.status != 'Pending':
+        db.session.rollback()
+        flash('The application was already reviewed.', 'warning')
+        return redirect(url_for('admin_medical_assistance', company=company))
+    today = datetime.now(ZoneInfo('Asia/Manila')).date()
+    note = request.form.get('decision_note', '').strip()
+    if len(note) > 300 or (action == 'reject' and not note):
+        db.session.rollback()
+        flash('Provide a rejection reason of up to 300 characters.', 'warning')
+        return redirect(url_for('admin_medical_assistance', company=company))
+    if action == 'approve':
+        db.session.refresh(application.employee)
+        try:
+            if not medical_assistance_eligible(application.employee, today):
+                raise ValueError('The employee is not currently eligible. Check employment status and Date Started.')
+            required_documents = MEDICAL_CATEGORIES.get(application.category, (None, ()))[1]
+            if not required_documents or sorted(item.kind for item in application.documents) != sorted(required_documents):
+                raise ValueError('Required documents are incomplete. Do not approve; contact HR.')
+            for document in application.documents:
+                try:
+                    read_medical_assistance_document(document)
+                except (OSError, ValueError) as error:
+                    logger.warning('Medical assistance document %s is unavailable or invalid.', document.id)
+                    raise ValueError('A required document is unavailable or invalid. Do not approve; contact HR.') from error
+            amount = medical_assistance_amount(request.form.get('approved_amount', '').strip())
+            if amount > application.requested_amount:
+                raise ValueError('Approved amount cannot exceed the amount requested.')
+            if amount > medical_assistance_remaining(application.employee_id, today.year):
+                raise ValueError('Approved amount exceeds the remaining annual limit.')
+        except ValueError as error:
+            db.session.rollback()
+            flash(str(error), 'warning')
+            return redirect(url_for('admin_medical_assistance', company=company))
+        application.status = 'Approved'
+        application.approved_amount = amount
+        application.approval_year = today.year
+    else:
+        application.status = 'Rejected'
+    application.reviewed_at = datetime.utcnow()
+    application.reviewed_by = current_user.id
+    application.decision_note = note or None
+    db.session.commit()
+    flash('Application reviewed. Approval does not record payment.', 'success')
+    return redirect(url_for('admin_medical_assistance', company=company))
+
+
+@app.route('/medical-assistance/documents/<int:document_id>')
+@login_required
+def medical_assistance_document(document_id):
+    if not can_manage_admin_payroll(current_user) and not app.config['MEDICAL_ASSISTANCE_STAFF_ENABLED']:
+        abort(404)
+    document = db.session.get(MedicalAssistanceDocument, document_id)
+    if document is None:
+        abort(404)
+    application = document.application
+    if application.employee_id != current_user.id and not can_manage_admin_payroll(current_user):
+        abort(403)
+    try:
+        content = read_medical_assistance_document(document)
+    except (OSError, ValueError):
+        logger.exception('Could not retrieve medical assistance document %s.', document.id)
+        abort(404, 'Document unavailable. Contact HR.')
+    response = send_file(
+        io.BytesIO(content), mimetype=document.content_type, as_attachment=True,
+        download_name=document.original_filename,
+    )
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.after_request
+def medical_assistance_no_cache(response):
+    if request.endpoint in {
+        'medical_assistance', 'admin_medical_assistance',
+        'review_medical_assistance', 'medical_assistance_document',
+    }:
+        response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @app.route('/hr-documents', methods=['GET', 'POST'])
@@ -16488,6 +16775,15 @@ def verify_backup_documents(archive, database_bytes):
             ):
                 if filename:
                     expected.append(f'instance/hr_templates/{filename}')
+            has_medical_documents = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='medical_assistance_documents'"
+            ).fetchone()
+            if has_medical_documents:
+                for content, expected_hash in connection.execute(
+                    'SELECT content, sha256 FROM medical_assistance_documents'
+                ):
+                    if content is None or hashlib.sha256(content).hexdigest() != expected_hash:
+                        raise OSError('Backup has an invalid medical assistance document')
     available = set(archive.namelist())
     missing_count = sum(name not in available for name in expected)
     if missing_count:
