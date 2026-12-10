@@ -173,6 +173,8 @@ app.config['HR_TEMPLATES_FOLDER'] = os.environ.get(
     'HR_TEMPLATES_FOLDER',
     os.path.join(instance_dir, 'hr_templates'),
 )
+app.config['HR_DOCUMENT_AUTO_EXPERT_EMAILS'] = os.environ.get('HR_DOCUMENT_AUTO_EXPERT_EMAILS', '')
+app.config['HR_DOCUMENT_TRECE_EMAILS'] = os.environ.get('HR_DOCUMENT_TRECE_EMAILS', '')
 if not os.path.isabs(app.config['HR_TEMPLATES_FOLDER']):
     app.config['HR_TEMPLATES_FOLDER'] = os.path.join(
         basedir, app.config['HR_TEMPLATES_FOLDER']
@@ -8470,6 +8472,60 @@ def acknowledge_hr_document_liability(document, signed_at):
     liability.updated_at = signed_at
 
 
+def email_hr_document_to_company(document):
+    company = str(document.employee.company or '').strip().casefold()
+    config_key = {
+        'trece': 'HR_DOCUMENT_TRECE_EMAILS',
+        'trece-uno': 'HR_DOCUMENT_TRECE_EMAILS',
+        'auto expert': 'HR_DOCUMENT_AUTO_EXPERT_EMAILS',
+    }.get(company)
+    if not config_key:
+        logger.error('Cannot email HR document %s: unknown employee company.', document.id)
+        flash('Document issued, but the company PDF email was not sent: employee company is not recognized.', 'warning')
+        return
+    recipients = [value.strip() for value in app.config[config_key].split(',')]
+    if (
+        len(recipients) != 2
+        or len({value.casefold() for value in recipients}) != 2
+        or any(not re.fullmatch(r'[^@\s,]+@[^@\s,]+\.[^@\s,]+', value) for value in recipients)
+    ):
+        logger.error('Cannot email HR document %s: company email recipients are not configured correctly.', document.id)
+        flash('Document issued, but the company PDF email was not sent: check the company email configuration.', 'warning')
+        return
+    try:
+        if document.attachment_filename:
+            filename = document.attachment_filename
+            if filename != os.path.basename(filename) or filename in {'.', '..'}:
+                raise ValueError('Invalid attachment filename')
+            path = os.path.join(app.config['HR_DOCUMENTS_FOLDER'], str(document.employee_id), filename)
+            with open(path, 'rb') as attachment:
+                pdf_bytes = attachment.read()
+            if document.attachment_sha256 and hashlib.sha256(pdf_bytes).hexdigest() != document.attachment_sha256:
+                raise ValueError('Attachment checksum does not match')
+            name = secure_filename(document.attachment_original_name or '') or f'HR_Document_{document.id}.pdf'
+        else:
+            pdf_bytes = hr_document_pdf(document).getvalue()
+            name = f'HR_Document_{document.id}.pdf'
+    except (OSError, ValueError, RuntimeError, SQLAlchemyError):
+        logger.exception('Could not prepare company PDF email for HR document %s.', document.id)
+        flash('Document issued, but its PDF could not be prepared for company email. Print it from HRIS.', 'warning')
+        return
+    failures = 0
+    for recipient in recipients:
+        if not send_notification_email(
+            [recipient],
+            f'Confidential HR document for printing: {document.subject}',
+            f'An HR document for {document.employee.full_name()} is attached for printing. '
+            'This is the copy issued in HRIS; it is not necessarily signed.',
+            attachments=[(name, pdf_bytes, 'application/pdf')],
+        ):
+            failures += 1
+    if failures:
+        flash(f'Document issued, but the PDF email failed for {failures} company recipient(s). Print it from HRIS.', 'warning')
+    else:
+        flash('Company PDF emails accepted for delivery. Check the company inboxes.', 'success')
+
+
 @app.route('/hr-documents', methods=['GET', 'POST'])
 @login_required
 def hr_documents():
@@ -8477,6 +8533,17 @@ def hr_documents():
     csrf_token = session.setdefault('hr_document_csrf', secrets.token_urlsafe(32))
     if request.method == 'POST':
         action = request.form.get('action')
+        if action == 'email_company_pdf':
+            if not is_admin:
+                return 'Access denied', 403
+            submitted = request.form.get('csrf_token', '')
+            if not secrets.compare_digest(csrf_token.encode(), submitted.encode()):
+                abort(400)
+            document = HRDocument.query.get_or_404(request.form.get('document_id', type=int))
+            if document.status != 'Issued' or document.archived_at is not None:
+                return 'Only active issued documents can be emailed.', 409
+            email_hr_document_to_company(document)
+            return redirect(url_for('hr_documents'))
         if action in {'edit_draft', 'delete_permanently'}:
             if not is_admin:
                 return 'Access denied', 403
@@ -8871,6 +8938,7 @@ def hr_documents():
             elif document.document_type == 'Loan Deduction Agreement':
                 logger.warning('Loan agreement %s was issued in HRIS, but the employee has no email address.', document.id)
                 flash('Agreement issued in HRIS, but no employee email is on file to send the PDF.', 'warning')
+            email_hr_document_to_company(document)
             flash('HR document issued to the employee.', 'success')
             return redirect(url_for('hr_documents'))
         if not is_admin:
@@ -8953,6 +9021,8 @@ def hr_documents():
             )
             if not sent:
                 logger.warning('HR document %s was issued, but email notification was not sent.', document.id)
+        if issue_now:
+            email_hr_document_to_company(document)
         flash('HR document saved.', 'success')
         return redirect(url_for('hr_documents'))
     if is_admin:

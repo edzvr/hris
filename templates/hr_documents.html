@@ -95,6 +95,7 @@
         <label class="signature-choice"><input type="checkbox" name="signature_required" value="1" checked> Require employee signature</label>
         <label><input type="checkbox" name="issue_now" value="true"> Issue immediately</label>
       </div>
+      <p>When issued, a printable PDF is emailed to the employee's company recipients. Delivery is not guaranteed; check the company inboxes.</p>
       <label>Body / Details
         <textarea name="body" placeholder="Write details, facts, policy reference, decision, or agreement terms."></textarea>
       </label>
@@ -142,6 +143,14 @@
           {% endif %}
           {% if document.attachment_filename %}
           <a class="btn" href="{{ url_for('view_hr_document_attachment', document_id=document.id) }}" target="_blank" rel="noopener">Open / Print Original PDF</a>
+          {% endif %}
+          {% if is_admin and document.status == 'Issued' %}
+          <form method="POST">
+            <input type="hidden" name="action" value="email_company_pdf">
+            <input type="hidden" name="document_id" value="{{ document.id }}">
+            <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
+            <button class="btn" type="submit">Resend PDF to Both Company Inboxes</button>
+          </form>
           {% endif %}
           {% if document.wet_signed_filename %}
           <a class="btn" href="{{ url_for('view_wet_signed_hr_document', document_id=document.id) }}" target="_blank" rel="noopener">View Wet-Signed Copy</a>

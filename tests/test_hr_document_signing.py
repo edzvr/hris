@@ -126,6 +126,133 @@ def test_loan_deduction_agreement_sets_php_500_per_cutoff_minimum():
     assert 'Acknowledgment confirms receipt only' in hr_document_footer_note('NTE')
 
 
+def test_issued_document_sends_only_matching_company_printable_pdf(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    monkeypatch.setitem(app.config, 'HR_DOCUMENT_TRECE_EMAILS', 'trece1@example.test,trece2@example.test')
+    monkeypatch.setitem(app.config, 'HR_DOCUMENT_AUTO_EXPERT_EMAILS', 'auto1@example.test,auto2@example.test')
+    messages = []
+    monkeypatch.setattr(hris, 'send_notification_email', lambda recipients, subject, body, attachments=None, **kw: (
+        messages.append((recipients, attachments)) or True
+    ))
+    with app.app_context():
+        admin = Employee(first_name='Print', last_name='Admin', role='admin')
+        trece = Employee(first_name='Print', last_name='Trece', role='staff', company='Trece', email='staff1@example.test')
+        auto = Employee(first_name='Print', last_name='Auto', role='staff', company='Auto Expert', email='staff2@example.test')
+        db.session.add_all([admin, trece, auto])
+        db.session.commit()
+        admin_id, trece_id, auto_id = admin.id, trece.id, auto.id
+    client = app.test_client()
+    with app.app_context():
+        log_in(client, db.session.get(Employee, admin_id))
+    try:
+        original_pdf = b'%PDF-1.4\nUploaded confidential document'
+        response = client.post('/hr-documents', data={
+            'employee_id': str(trece_id), 'document_type': 'Memo', 'subject': 'Uploaded memo',
+            'body': 'Memo details', 'issue_now': 'true',
+            'attachment': (BytesIO(original_pdf), 'memo.pdf'),
+        }, content_type='multipart/form-data', follow_redirects=True)
+        assert b'Company PDF emails accepted for delivery' in response.data
+        assert [message[0] for message in messages] == [
+            ['staff1@example.test'], ['trece1@example.test'], ['trece2@example.test'],
+        ]
+        assert messages[0][1] is None
+        assert all(message[1][0][1] == original_pdf for message in messages[1:])
+        messages.clear()
+
+        assert client.post('/hr-documents', data={
+            'employee_id': str(auto_id), 'document_type': 'Memo',
+            'subject': 'Draft memo', 'body': 'Generated printable text',
+        }).status_code == 302
+        assert not messages
+        with app.app_context():
+            document_id = HRDocument.query.filter_by(employee_id=auto_id).one().id
+        assert client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': str(document_id),
+        }).status_code == 302
+        assert [message[0] for message in messages] == [
+            ['staff2@example.test'], ['auto1@example.test'], ['auto2@example.test'],
+        ]
+        assert messages[0][1] is None
+        pdf_bytes = messages[1][1][0][1]
+        assert messages[2][1][0][1] == pdf_bytes
+        assert 'Generated printable text' in PdfReader(BytesIO(pdf_bytes)).pages[0].extract_text()
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter(HRDocument.employee_id.in_([trece_id, auto_id])).delete(synchronize_session=False)
+            PayslipVerification.query.filter(PayslipVerification.employee_id.in_([trece_id, auto_id])).delete(synchronize_session=False)
+            Employee.query.filter(Employee.id.in_([admin_id, trece_id, auto_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
+def test_company_pdf_email_failure_retry_and_unknown_company(monkeypatch, tmp_path):
+    monkeypatch.setitem(app.config, 'HR_DOCUMENTS_FOLDER', str(tmp_path))
+    monkeypatch.setitem(app.config, 'HR_DOCUMENT_TRECE_EMAILS', 'one@example.test,two@example.test')
+    messages = []
+    def send(recipients, subject, body, attachments=None, **kwargs):
+        messages.append(recipients)
+        return recipients != ['two@example.test']
+    monkeypatch.setattr(hris, 'send_notification_email', send)
+    with app.app_context():
+        admin = Employee(first_name='Retry', last_name='Admin', role='admin')
+        staff = Employee(first_name='Retry', last_name='Staff', role='staff', company='Trece-Uno')
+        db.session.add_all([admin, staff])
+        db.session.commit()
+        admin_id, staff_id = admin.id, staff.id
+    client = app.test_client()
+    with app.app_context():
+        log_in(client, db.session.get(Employee, admin_id))
+    try:
+        response = client.post('/hr-documents', data={
+            'employee_id': str(staff_id), 'document_type': 'Memo', 'subject': 'Retry memo',
+            'body': 'Body', 'issue_now': 'true',
+        }, follow_redirects=True)
+        assert b'PDF email failed for 1 company recipient' in response.data
+        with app.app_context():
+            document_id = HRDocument.query.filter_by(employee_id=staff_id).one().id
+        with client.session_transaction() as session:
+            csrf = session['hr_document_csrf']
+        assert client.post('/hr-documents', data={
+            'action': 'email_company_pdf', 'document_id': str(document_id),
+        }).status_code == 400
+        messages.clear()
+        response = client.post('/hr-documents', data={
+            'action': 'email_company_pdf', 'document_id': str(document_id), 'csrf_token': csrf,
+        }, follow_redirects=True)
+        assert b'PDF email failed for 1 company recipient' in response.data
+        assert messages == [['one@example.test'], ['two@example.test']]
+        messages.clear()
+        with app.app_context():
+            db.session.get(Employee, staff_id).company = 'Unknown'
+            db.session.commit()
+        response = client.post('/hr-documents', data={
+            'action': 'email_company_pdf', 'document_id': str(document_id), 'csrf_token': csrf,
+        }, follow_redirects=True)
+        assert b'employee company is not recognized' in response.data
+        assert not messages
+        with app.app_context():
+            db.session.get(Employee, staff_id).company = 'Trece-Uno'
+            db.session.commit()
+        monkeypatch.setitem(app.config, 'HR_DOCUMENT_TRECE_EMAILS', 'one@example.test')
+        response = client.post('/hr-documents', data={
+            'action': 'email_company_pdf', 'document_id': str(document_id), 'csrf_token': csrf,
+        }, follow_redirects=True)
+        assert b'check the company email configuration' in response.data
+        assert not messages
+        with client.session_transaction() as session:
+            session['_user_id'] = str(staff_id)
+        assert client.post('/hr-documents', data={
+            'action': 'email_company_pdf', 'document_id': str(document_id), 'csrf_token': csrf,
+        }).status_code == 403
+    finally:
+        with app.app_context():
+            db.session.rollback()
+            HRDocument.query.filter_by(employee_id=staff_id).delete()
+            PayslipVerification.query.filter_by(employee_id=staff_id).delete()
+            Employee.query.filter(Employee.id.in_([admin_id, staff_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
 def test_admin_issues_private_pdf_and_staff_can_typed_sign_once():
     with app.app_context():
         admin = Employee(first_name='HR', last_name='Admin', role='admin')
