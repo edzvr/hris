@@ -13030,6 +13030,15 @@ def download_payslip(emp_id, payroll_id):
 
 
 # ------------------ PAYROLL DASHBOARD------------------
+def payroll_company_label(company):
+    company = (company or '').strip()
+    if company.casefold().startswith('trece'):
+        return 'Trece-Uno'
+    if company.casefold().startswith('auto'):
+        return 'Auto Expert'
+    return company or 'Unassigned'
+
+
 @app.route('/admin/payroll-history')
 @login_required
 def admin_payroll_history():
@@ -13063,14 +13072,6 @@ def admin_payroll_history():
         {record.cutoff_start.year for record in all_records if record.cutoff_start},
         reverse=True,
     )
-
-    def company_label(employee):
-        company = (employee.company or '').strip()
-        if company.casefold().startswith('trece'):
-            return 'Trece-Uno'
-        if company.casefold().startswith('auto'):
-            return 'Auto Expert'
-        return company or 'Unassigned'
 
     def empty_totals():
         return {
@@ -13126,7 +13127,7 @@ def admin_payroll_history():
     monthly_company_totals = {}
     yearly_company_totals = {}
     for record in records:
-        company = company_label(record.employee)
+        company = payroll_company_label(record.employee.company)
         cutoff_key = (record.cutoff_start, record.cutoff_end, company)
         month_key = (record.cutoff_start.year, record.cutoff_start.month, company)
         year_key = (record.cutoff_start.year, company)
@@ -13154,7 +13155,7 @@ def admin_payroll_history():
     ]
 
     companies = sorted({
-        company_label(record.employee)
+        payroll_company_label(record.employee.company)
         for record in current_cutoff_records + previous_cutoff_records
     })
     company_comparison = [
@@ -13162,11 +13163,11 @@ def admin_payroll_history():
             'company': company,
             'current': summarize([
                 record for record in current_cutoff_records
-                if company_label(record.employee) == company
+                if payroll_company_label(record.employee.company) == company
             ]),
             'previous': summarize([
                 record for record in previous_cutoff_records
-                if company_label(record.employee) == company
+                if payroll_company_label(record.employee.company) == company
             ]),
         }
         for company in companies
@@ -13197,7 +13198,7 @@ def admin_payroll_history():
             change = None
         staff_comparison.append({
             'employee': staff_row['employee'],
-            'company': company_label(staff_row['employee']),
+            'company': payroll_company_label(staff_row['employee'].company),
             'current': current_staff_totals,
             'previous': previous_staff_totals,
             'change': change,
@@ -13692,6 +13693,75 @@ def payroll_dashboard():
 
     payroll_data.sort(key=payroll_company_order)
 
+    def empty_company_totals():
+        return {'gross': 0.0, 'net': 0.0, 'count': 0}
+
+    company_cutoff_totals = {}
+    for row in payroll_data:
+        if row['is_paid']:
+            continue
+        company = payroll_company_label(row['emp'].company)
+        totals = company_cutoff_totals.setdefault(company, {
+            'finalized': empty_company_totals(), 'preview': empty_company_totals(),
+        })
+        bucket = totals['preview']
+        bucket['gross'] += row['gross_income']
+        bucket['net'] += row['net_pay']
+        bucket['count'] += 1
+
+    cutoff_records = db.session.query(
+        Employee.company, db.func.count(Payroll.id),
+        db.func.sum(Payroll.gross_income), db.func.sum(Payroll.net_pay),
+    ).join(Employee, Employee.id == Payroll.employee_id).filter(
+        Payroll.cutoff_start == cutoff_start,
+        Payroll.cutoff_end == cutoff_end - timedelta(days=1),
+        Payroll.is_paid.is_(True),
+    ).group_by(Employee.company).all()
+    for raw_company, count, gross, net in cutoff_records:
+        company = payroll_company_label(raw_company)
+        totals = company_cutoff_totals.setdefault(company, {
+            'finalized': empty_company_totals(), 'preview': empty_company_totals(),
+        })
+        totals['finalized']['gross'] += float(gross or 0)
+        totals['finalized']['net'] += float(net or 0)
+        totals['finalized']['count'] += count
+
+    month_start = datetime.now(ZoneInfo('Asia/Manila')).date().replace(day=1)
+    next_month = (month_start + timedelta(days=32)).replace(day=1)
+    company_month_totals = {}
+    month_records = db.session.query(
+        Employee.company, Payroll.is_paid, db.func.count(Payroll.id),
+        db.func.sum(Payroll.gross_income), db.func.sum(Payroll.net_pay),
+    ).join(Employee, Employee.id == Payroll.employee_id).filter(
+        Payroll.cutoff_start >= month_start, Payroll.cutoff_start < next_month,
+    ).group_by(Employee.company, Payroll.is_paid).all()
+    for raw_company, is_paid, count, gross, net in month_records:
+        company = payroll_company_label(raw_company)
+        totals = company_month_totals.setdefault(company, {
+            'finalized': empty_company_totals(), 'draft': empty_company_totals(),
+        })
+        bucket = totals['finalized' if is_paid else 'draft']
+        bucket['gross'] += float(gross or 0)
+        bucket['net'] += float(net or 0)
+        bucket['count'] += count
+
+    companies = sorted(
+        {'Trece-Uno', 'Auto Expert'} | company_cutoff_totals.keys() | company_month_totals.keys(),
+        key=lambda name: (0 if name == 'Trece-Uno' else 1 if name == 'Auto Expert' else 2, name),
+    )
+    company_payroll_totals = [
+        {
+            'company': company,
+            'cutoff': company_cutoff_totals.get(company, {
+                'finalized': empty_company_totals(), 'preview': empty_company_totals(),
+            }),
+            'month': company_month_totals.get(company, {
+                'finalized': empty_company_totals(), 'draft': empty_company_totals(),
+            }),
+        }
+        for company in companies
+    ]
+
     previous_cutoff_start = cutoff_start - timedelta(days=7)
     previous_cutoff_end = cutoff_end - timedelta(days=7)
     previous_payroll_records = Payroll.query.join(
@@ -13780,6 +13850,8 @@ def payroll_dashboard():
     return render_template("payroll_dashboard.html",
                            payroll_data=payroll_data,
                            accounting_totals=accounting_totals,
+                           company_payroll_totals=company_payroll_totals,
+                           payroll_current_month=month_start,
                            previous_payroll_comparison=previous_payroll_comparison,
                            cutoff_options=payroll_dashboard_cutoff_options(cutoff_start),
                            start_cutoff=start_cutoff.date(),

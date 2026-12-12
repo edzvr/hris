@@ -37,6 +37,14 @@
         .summary-card span { display: block; margin-bottom: 4px; color: #586b7a; font-size: 12px; }
         .summary-card strong { color: #20364a; font-size: 18px; }
         .summary-card.total { border-color: #d8c38d; background: #fff9e9; }
+        .company-payroll-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; }
+        .company-payroll-card { padding:10px; border:1px solid #d6e0e7; border-radius:7px; background:#fff; }
+        .company-payroll-card h3 { margin:0 0 6px; font-size:15px; }
+        .company-payroll-card dl { display:grid; gap:4px; margin:0; }
+        .company-payroll-card dl div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; }
+        .company-payroll-card dt { color:#586b7a; }
+        .company-payroll-card dd { margin:0; font-weight:700; text-align:right; }
+        .company-payroll-card h4 { margin:10px 0 4px; }
         .review-counts { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 9px; }
         .review-ready { color: #1d7a46; font-weight: 700; }
         .review-needed { color: #b45309; font-weight: 700; }
@@ -274,6 +282,32 @@
         <div class="summary-card total">
             <span>Total Cash Requirement</span>
             <strong>₱{{ accounting_totals.total_net_pay|currency }}</strong>
+        </div>
+    </section>
+
+    <section class="panel" aria-labelledby="company-payroll-totals-heading">
+        <div class="panel-heading">
+            <h2 id="company-payroll-totals-heading">Payroll by Company</h2>
+            <p class="muted">Selected cutoff: {{ start_cutoff.strftime('%b %d') }}–{{ end_cutoff.strftime('%b %d, %Y') }}. Finalized totals include all saved accounts; unpaid previews cover only employees shown on this dashboard and are estimates.</p>
+            <p class="muted">Current month: {{ payroll_current_month.strftime('%B %Y') }}, based on cutoff start date. Monthly totals include archived and payroll-exempt accounts. Saved drafts are separate; unsaved previews are not included. Company grouping uses each employee's current company. Gross income excludes non-taxable de minimis; net includes it.</p>
+        </div>
+        <div class="company-payroll-grid">
+        {% for company in company_payroll_totals %}
+            <section class="company-payroll-card" aria-label="{{ company.company }} payroll totals">
+                <h3>{{ company.company }}</h3>
+                <h4>Selected Cutoff</h4>
+                <dl>
+                    <div><dt>Finalized · {{ company.cutoff.finalized.count }} records</dt><dd>Gross ₱{{ company.cutoff.finalized.gross|currency }} · Net ₱{{ company.cutoff.finalized.net|currency }}</dd></div>
+                    <div><dt>Unpaid preview · {{ company.cutoff.preview.count }} employees</dt><dd>Gross ₱{{ company.cutoff.preview.gross|currency }} · Net ₱{{ company.cutoff.preview.net|currency }}</dd></div>
+                    <div><dt>Total including previews</dt><dd>Gross ₱{{ (company.cutoff.finalized.gross + company.cutoff.preview.gross)|currency }} · Net ₱{{ (company.cutoff.finalized.net + company.cutoff.preview.net)|currency }}</dd></div>
+                </dl>
+                <h4>{{ payroll_current_month.strftime('%B %Y') }} · Current Month</h4>
+                <dl>
+                    <div><dt>Finalized · {{ company.month.finalized.count }} records</dt><dd>Gross ₱{{ company.month.finalized.gross|currency }} · Net ₱{{ company.month.finalized.net|currency }}</dd></div>
+                    <div><dt>Saved drafts · {{ company.month.draft.count }} records</dt><dd>Gross ₱{{ company.month.draft.gross|currency }} · Net ₱{{ company.month.draft.net|currency }}</dd></div>
+                </dl>
+            </section>
+        {% endfor %}
         </div>
     </section>
 
