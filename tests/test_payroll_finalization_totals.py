@@ -9,7 +9,7 @@ from hris import (
     app, build_payslip_breakdown, build_payslip_verification,
     calculate_payroll_snapshot, save_payroll_snapshot, weekly_payslip_table_data,
 )
-from models import Attendance, AuditLog, Employee, Payroll, PayslipVerification, db
+from models import Attendance, AuditLog, Employee, OTApplication, Payroll, PayslipVerification, db
 
 
 @pytest.fixture
@@ -47,6 +47,7 @@ def payroll_people():
             db.session.rollback()
             all_ids = [ids[0], *ids[1]]
             PayslipVerification.query.filter(PayslipVerification.employee_id.in_(all_ids)).delete(synchronize_session=False)
+            OTApplication.query.filter(OTApplication.employee_id.in_(all_ids)).delete(synchronize_session=False)
             Payroll.query.filter(Payroll.employee_id.in_(all_ids)).delete(synchronize_session=False)
             Attendance.query.filter(Attendance.employee_id.in_(all_ids)).delete(synchronize_session=False)
             AuditLog.query.filter(AuditLog.employee_id.in_(all_ids)).delete(synchronize_session=False)
@@ -109,6 +110,40 @@ def test_bulk_finalization_saves_totals_for_existing_and_new_staff(payroll_peopl
     with app.app_context():
         assert db.session.get(Employee, staff_ids[0]).loan_balance == 900
         assert Payroll.query.filter_by(employee_id=staff_ids[0]).one().net_pay == expected_net
+
+
+def test_trece_exact_ot_minutes_are_preserved_in_payroll_snapshot(payroll_people):
+    _, staff_ids = payroll_people
+    with app.app_context():
+        employee = db.session.get(Employee, staff_ids[0])
+        db.session.add(Attendance(
+            employee_id=employee.id, date=date(2026, 12, 12),
+            clock_in=datetime(2026, 12, 12, 8),
+            clock_out=datetime(2026, 12, 12, 18, 41),
+            overtime_hours=100 / 60, ot_status='Approved',
+            status='Present', hours=8, company=employee.company,
+        ))
+        db.session.add(OTApplication(
+            employee_id=employee.id, ot_date=date(2026, 12, 12),
+            start_time=datetime(2026, 12, 12, 17, 1).time(),
+            end_time=datetime(2026, 12, 12, 18, 41).time(),
+            reason='Test', status='Approved',
+        ))
+        record = Payroll(
+            employee_id=employee.id, cutoff_start=date(2026, 12, 12),
+            cutoff_end=date(2026, 12, 18),
+        )
+        db.session.add(record)
+        db.session.flush()
+        totals = calculate_payroll_snapshot(
+            employee, record, date(2026, 12, 12), date(2026, 12, 19),
+        )
+        save_payroll_snapshot(record, totals)
+        db.session.commit()
+        detail = build_payslip_breakdown(employee, record)
+        assert record.gross_income == pytest.approx(756.25)
+        assert detail['regular_overtime_hours'] == pytest.approx(100 / 60)
+        assert detail['regular_overtime'] == pytest.approx(156.25)
 
 
 def test_late_hours_are_itemized_as_deduction_not_removed_from_gross(payroll_people):

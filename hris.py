@@ -6146,6 +6146,19 @@ def normalized_overtime_hours(hours, company=None):
     return float(min(max(normalized, 0), 3))
 
 
+TRECE_EXACT_OVERTIME_START = date(2026, 12, 12)
+
+
+def uses_trece_exact_overtime(attendance):
+    company = getattr(attendance, 'company', None) or getattr(
+        getattr(attendance, 'employee', None), 'company', None
+    )
+    return bool(
+        attendance.date >= TRECE_EXACT_OVERTIME_START
+        and str(company or '').lower().startswith('trece')
+    )
+
+
 def payroll_overtime_hours_for_attendance(attendance, hours):
     if (
         attendance.date.weekday() == 6
@@ -6154,12 +6167,11 @@ def payroll_overtime_hours_for_attendance(attendance, hours):
         return max(float(hours or 0), 0.0)
     company = getattr(attendance, "company", None)
     normalized_value = float(hours or 0)
-    if company and 'auto' in company.lower():
-        # Auto Expert: truncate
-        normalized_value = int(normalized_value)
-    else:
-        # Trece-Uno: round
-        normalized_value = round(normalized_value)
+    if not uses_trece_exact_overtime(attendance):
+        if company and 'auto' in company.lower():
+            normalized_value = int(normalized_value)
+        else:
+            normalized_value = round(normalized_value)
     return float(min(max(normalized_value, 0), 3))
 
 
@@ -6174,10 +6186,8 @@ def automatic_trece_sunday_hours(attendance):
     scheduled_end = datetime.combine(attendance.date, time(12, 0))
     worked_start = max(attendance.clock_in, scheduled_start)
     worked_end = min(attendance.clock_out, scheduled_end)
-    return round(
-        max((worked_end - worked_start).total_seconds(), 0) / 3600,
-        2,
-    )
+    hours = max((worked_end - worked_start).total_seconds(), 0) / 3600
+    return hours if uses_trece_exact_overtime(attendance) else round(hours, 2)
 
 
 def attendance_overtime_status(attendance):
@@ -6197,10 +6207,8 @@ def attendance_overtime_status(attendance):
 def applied_overtime_hours(attendance, application):
     requested_start = datetime.combine(attendance.date, application.start_time)
     requested_end = datetime.combine(attendance.date, application.end_time)
-    return round(
-        max((requested_end - requested_start).total_seconds() / 3600, 0),
-        2,
-    )
+    hours = max((requested_end - requested_start).total_seconds() / 3600, 0)
+    return hours if uses_trece_exact_overtime(attendance) else round(hours, 2)
 
 
 def format_requested_ot_duration(application):
@@ -6237,7 +6245,8 @@ def approved_application_overtime_hours(attendance, application):
         ).total_seconds(),
         0,
     )
-    return round(max(requested_seconds - scheduled_overlap, 0) / 3600, 2)
+    hours = max(requested_seconds - scheduled_overlap, 0) / 3600
+    return hours if uses_trece_exact_overtime(attendance) else round(hours, 2)
 
 
 def approved_ot_application(attendance):
@@ -6260,10 +6269,8 @@ def unapproved_overtime_hours(attendance, holiday):
     overtime_start = datetime.combine(
         attendance.date, overtime_start_time(attendance.date, holiday)
     )
-    return round(
-        max((attendance.clock_out - overtime_start).total_seconds() / 3600, 0),
-        2,
-    )
+    hours = max((attendance.clock_out - overtime_start).total_seconds() / 3600, 0)
+    return hours if uses_trece_exact_overtime(attendance) else round(hours, 2)
 
 
 def payroll_overtime_hours(attendance):
@@ -13389,6 +13396,19 @@ def payroll_dashboard():
         Employee.last_name.isnot(None),
         Employee.last_name != '',
     ).all()
+    employee_ids = [employee.id for employee in employees]
+    loan_credits = dict(
+        recorded_loan_credits_query()
+        .filter(Loan.employee_id.in_(employee_ids))
+        .with_entities(Loan.employee_id, db.func.sum(Loan.amount))
+        .group_by(Loan.employee_id).all()
+    )
+    loan_deductions = dict(
+        recorded_loan_deductions_query()
+        .filter(Payroll.employee_id.in_(employee_ids))
+        .with_entities(Payroll.employee_id, db.func.sum(Payroll.loan))
+        .group_by(Payroll.employee_id).all()
+    )
     accounting_totals = {
         'staff_net_pay': 0.0,
         'admin_net_pay': 0.0,
@@ -13629,6 +13649,8 @@ def payroll_dashboard():
             "sss_loan": sss_loan,
             "pagibig_loan": pagibig_loan,
             "loan_deduction": loan,
+            "loan_total_credited": float(loan_credits.get(emp.id) or 0),
+            "loan_total_deducted": float(loan_deductions.get(emp.id) or 0),
             "liability_deduction": liability_deduction,
             "cash_advance": cash_advance,
             "other_deductions": other_deductions,
@@ -14381,19 +14403,26 @@ def apply_approved_loan_balance(loan_record):
     return True
 
 
-def loan_deduction_records(employee_id):
+def recorded_loan_credits_query():
+    return Loan.query.filter_by(status='Approved', balance_applied=True)
+
+
+def recorded_loan_deductions_query():
     return Payroll.query.filter(
-        Payroll.employee_id == employee_id,
         Payroll.loan > 0,
         Payroll.loan_deduction_applied.is_(True)
+    )
+
+
+def loan_deduction_records(employee_id):
+    return recorded_loan_deductions_query().filter_by(
+        employee_id=employee_id,
     ).order_by(Payroll.cutoff_start.desc()).all()
 
 
 def loan_account_summary(employee):
-    approved_loans = Loan.query.filter_by(
+    approved_loans = recorded_loan_credits_query().filter_by(
         employee_id=employee.id,
-        status="Approved",
-        balance_applied=True
     ).order_by(Loan.date_filed.desc()).all()
     deductions = loan_deduction_records(employee.id)
     outstanding = float(employee.loan_balance or 0)

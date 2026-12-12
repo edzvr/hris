@@ -27,6 +27,46 @@ def client_for(employee_id):
     return client
 
 
+def test_payroll_card_shows_recorded_loan_totals_and_current_balance(people):
+    admin_id, staff_id = people
+    with app.app_context():
+        employee = db.session.get(Employee, staff_id)
+        employee.loan_balance = 4100
+        db.session.add_all([
+            Loan(employee_id=staff_id, amount=3500, reason='Prior balance',
+                 date_needed=START, status='Approved', balance_applied=True,
+                 loan_type='Prior-System Balance'),
+            Loan(employee_id=staff_id, amount=1500, reason='Additional loan',
+                 date_needed=START, status='Approved', balance_applied=True),
+            Loan(employee_id=staff_id, amount=2000, reason='Not yet approved',
+                 date_needed=START, status='Pending', balance_applied=False),
+            Loan(employee_id=staff_id, amount=1000, reason='Not credited',
+                 date_needed=START, status='Approved', balance_applied=False),
+            Payroll(employee_id=staff_id, cutoff_start=date(2026, 9, 26),
+                    cutoff_end=date(2026, 10, 2), loan=500, is_paid=True,
+                    loan_deduction_applied=True),
+            Payroll(employee_id=staff_id, cutoff_start=date(2026, 10, 3),
+                    cutoff_end=date(2026, 10, 9), loan=250, is_paid=True,
+                    loan_deduction_applied=True),
+            Payroll(employee_id=staff_id, cutoff_start=START,
+                    cutoff_end=START + timedelta(days=6), loan=900, is_paid=False,
+                    loan_deduction_applied=False),
+        ])
+        db.session.commit()
+    response = client_for(admin_id).get('/payroll_dashboard?cutoff_start=2026-10-10')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    card = html.split(f'data-employee="{staff_id}"', 1)[1].split('</article>', 1)[0]
+    account = card.split('aria-label="Current company loan account"', 1)[1].split('</section>', 1)[0]
+    assert 'Total Recorded Loans</dt><dd>₱5,000.00' in account
+    assert 'Recorded Payroll Deductions</dt><dd class="loan-deducted">₱750.00' in account
+    assert 'Current Remaining Loan</dt><dd>₱4,100.00' in account
+    assert 'Current account, not cutoff history' in account
+    assert client_for(staff_id).get('/payroll_dashboard').status_code == 403
+    with app.app_context():
+        assert db.session.get(Employee, staff_id).loan_balance == 4100
+
+
 @pytest.fixture
 def people(monkeypatch, tmp_path):
     monkeypatch.setattr(hris, 'notify_admins', lambda *args, **kwargs: None)

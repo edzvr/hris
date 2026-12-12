@@ -80,6 +80,13 @@
         .payroll-amounts strong { font-size:12px; overflow-wrap:anywhere; }
         .payroll-amounts .payroll-net { background:#e7f2eb; color:#175b37; }
         .payroll-card-summary > .payroll-card-company { margin:4px 0 0; font-size:10px; }
+        .loan-account-summary { margin-top:5px; padding:6px; border:1px solid #d6e0e7; border-radius:5px; background:#f8fafc; font-size:10px; }
+        .loan-account-summary h3 { margin:0 0 3px; font-size:11px; }
+        .loan-account-summary dl { display:grid; gap:2px; margin:0; }
+        .loan-account-summary dl div { display:flex; justify-content:space-between; gap:6px; }
+        .loan-account-summary dd { margin:0; font-weight:700; text-align:right; }
+        .loan-account-summary .loan-deducted { color:#b42318; }
+        .loan-account-summary p { margin:4px 0 0; color:#586b7a; line-height:1.3; }
         .payroll-update-box { margin:5px 0 0; padding:6px; border:1px solid #a9c7d9; border-radius:6px; background:#f2f8fc; }
         .payroll-update-box.changed { border-color:#d97706; background:#fff7ed; }
         .payroll-update-box p { margin:6px 0; font-size:13px; }
@@ -397,6 +404,17 @@
                         </div>
                         {% if p.rice_exempt > 0.004 %}
                         <p class="payroll-card-company">Net = Gross + ₱{{ p.rice_exempt|currency }} rice subsidy (non-taxable) − Deductions</p>
+                        {% endif %}
+                        {% if not p.is_admin %}
+                        <section class="loan-account-summary" aria-label="Current company loan account">
+                            <h3>Company Loan · Current Account</h3>
+                            <dl>
+                                <div><dt>Total Recorded Loans</dt><dd>₱{{ p.loan_total_credited|currency }}</dd></div>
+                                <div><dt>Recorded Payroll Deductions</dt><dd class="loan-deducted">₱{{ p.loan_total_deducted|currency }}</dd></div>
+                                <div><dt>Current Remaining Loan</dt><dd>₱{{ p.emp.loan_balance|currency }}</dd></div>
+                            </dl>
+                            <p>Current account, not cutoff history. Earlier deductions or manual balance adjustments may not be reflected in recorded totals.</p>
+                        </section>
                         {% endif %}
                         {% if p.is_paid and is_latest_completed_cutoff %}
                         {% set u = p.finalized_update %}

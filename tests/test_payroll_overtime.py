@@ -26,6 +26,7 @@ from hris import (
     other_de_minimis_monthly_total,
     de_minimis_monthly_ceiling,
     payroll_overtime_hours,
+    payroll_extra_pay,
     regular_attendance_hours,
     regular_day_pay,
     update_manual_owner_contribution_settings,
@@ -211,6 +212,69 @@ def test_five_to_seven_pm_application_counts_two_approved_hours():
         hours = payroll_overtime_hours(attendance)
 
     assert hours == 2
+
+
+@pytest.mark.parametrize(
+    "day,company,end_time,expected_hours",
+    [
+        (date(2026, 12, 11), "Trece-Uno", (18, 41), 2),
+        (date(2026, 12, 12), "Trece-Uno", (17, 21), 20 / 60),
+        (date(2026, 12, 12), "Trece-Uno", (18, 41), 100 / 60),
+        (date(2026, 12, 12), "Trece-Uno", (21, 1), 3),
+        (date(2026, 12, 12), "Auto Expert", (18, 41), 1),
+    ],
+)
+def test_approved_overtime_uses_company_rule_and_effective_date(day, company, end_time, expected_hours):
+    attendance = SimpleNamespace(
+        employee_id=1,
+        employee=SimpleNamespace(company=company),
+        company=company,
+        date=day,
+        clock_in=datetime.combine(day, datetime.min.time()).replace(hour=8),
+        clock_out=datetime.combine(day, datetime.min.time()).replace(hour=22),
+        overtime_hours=0,
+        is_restday_ot=False,
+        is_holiday_ot=False,
+        is_weekday_ot=False,
+        ot_status="Pending",
+    )
+    application = SimpleNamespace(
+        start_time=datetime.min.time().replace(hour=17, minute=1),
+        end_time=datetime.min.time().replace(hour=end_time[0], minute=end_time[1]),
+    )
+    with app.app_context(), patch("hris.OTApplication.query") as applications, patch("hris.Holiday.query") as holidays:
+        applications.filter_by.return_value.first.return_value = application
+        holidays.filter_by.return_value.first.return_value = None
+        assert apply_overtime_details(attendance)
+        assert payroll_overtime_hours(attendance) == pytest.approx(expected_hours)
+        assert payroll_extra_pay(attendance, 600) == pytest.approx(expected_hours * 600 / 8 * 1.25)
+
+
+def test_trece_sunday_preserves_minutes_without_the_weekday_cap():
+    day = date(2026, 12, 13)
+    attendance = SimpleNamespace(
+        employee_id=1,
+        employee=SimpleNamespace(company="Trece-Uno"),
+        company="Trece-Uno",
+        date=day,
+        clock_in=datetime(2026, 12, 13, 8),
+        clock_out=datetime(2026, 12, 13, 13, 20),
+        overtime_hours=0,
+        is_restday_ot=False,
+        is_holiday_ot=False,
+        is_weekday_ot=False,
+        ot_status="Pending",
+    )
+    application = SimpleNamespace(
+        start_time=datetime(2026, 12, 13, 12).time(),
+        end_time=datetime(2026, 12, 13, 13, 20).time(),
+    )
+    with app.app_context(), patch("hris.OTApplication.query") as applications, patch("hris.Holiday.query") as holidays:
+        applications.filter_by.return_value.first.return_value = application
+        holidays.filter_by.return_value.first.return_value = None
+        assert apply_overtime_details(attendance)
+        assert payroll_overtime_hours(attendance) == pytest.approx(5 + 20 / 60)
+        assert payroll_extra_pay(attendance, 600) == pytest.approx(520)
 
 
 def test_payslip_uses_approved_ot_applications_and_daily_rice_allowance():
