@@ -330,6 +330,7 @@ from models import (
     QuizResult,
     Bulletin,
     Payroll,
+    ThirteenthMonthCommitment,
     EmployeeLiability,
     MedicalAssistanceRequest,
     MedicalAssistanceDocument,
@@ -7755,6 +7756,29 @@ def thirteenth_month_regular_hours(attendance):
     return biometric_work_hours(attendance.clock_in, min(attendance.clock_out, end))
 
 
+def thirteenth_month_as_of():
+    return datetime.now(ZoneInfo('Asia/Manila')).date()
+
+
+def remaining_december_workdays(as_of, completed_dates):
+    if as_of.year != 2026 or as_of.month != 12:
+        return 0
+    return sum(
+        day.weekday() != 6 and day not in completed_dates
+        for day in (as_of + timedelta(days=offset) for offset in range(32 - as_of.day))
+    )
+
+
+def thirteenth_month_review_fingerprint(row):
+    commitment = row['commitment']
+    values = [
+        row['employee'].id, row['basic_pay'], row['thirteenth_month'],
+        row['offered_amount'], row['projected_days'], row['projected_rate'],
+        commitment.id if commitment else None, row['calculation_warnings'],
+    ]
+    return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
+
+
 def build_thirteenth_month_rows(year, employee_id=None):
     """DOLE PD 851: total basic salary earned in the year / 12.
 
@@ -7768,6 +7792,11 @@ def build_thirteenth_month_rows(year, employee_id=None):
     year_start = date(year, 1, 1)
     year_end = date(year, 12, 31)
     rows = []
+    today = thirteenth_month_as_of()
+    commitments = {
+        item.employee_id: item
+        for item in ThirteenthMonthCommitment.query.filter_by(year=year).all()
+    }
 
     for employee in employees:
         attendance_records = Attendance.query.filter(
@@ -7847,6 +7876,7 @@ def build_thirteenth_month_rows(year, employee_id=None):
         attendance_basic = basic_pay
         payroll_basic = 0.0
         payroll_periods = 0
+        payroll_fallback_dates = set()
         counted_starts = list(attendance_basic_by_date)
         for record in sorted(payroll_records, key=lambda item: item.cutoff_start):
             period = f'Cutoff {record.cutoff_start} to {record.cutoff_end}'
@@ -7896,14 +7926,44 @@ def build_thirteenth_month_rows(year, employee_id=None):
             payroll_basic += saved_basic
             payroll_periods += 1
             counted_starts.append(record.cutoff_start)
+            payroll_fallback_dates.update(
+                record.cutoff_start + timedelta(days=offset)
+                for offset in range((record.cutoff_end - record.cutoff_start).days + 1)
+            )
         basic_pay = attendance_basic + payroll_basic
         coverage_start = min(counted_starts) if counted_starts else None
         if payroll_periods:
             source = 'mixed' if attendance_basic_by_date else 'payroll'
+        earned_thirteenth = round(basic_pay / 12, 2)
+        commitment = commitments.get(employee.id)
+        projected_days = 0
+        projected_rate = 0.0
+        projection_error = False
+        offered_amount = earned_thirteenth
+        if commitment:
+            offered_amount = max(earned_thirteenth, float(commitment.guaranteed_amount))
+        elif (year == 2026 and today.year == year and today.month == 12
+              and coverage_start and not employee.is_archived and not employee.registration_pending):
+            completed_dates = {record.date for record in attendance_records} | payroll_fallback_dates
+            projected_days = remaining_december_workdays(today, completed_dates)
+            if projected_days:
+                projected_rate = float(daily_rate_on(employee, today, history) or 0)
+                if not isfinite(projected_rate) or projected_rate <= 0:
+                    calculation_warnings.append('December projection requires a valid daily rate.')
+                    projection_error = True
+                    projected_days = 0
+                    projected_rate = 0.0
+                else:
+                    offered_amount = round((basic_pay + projected_days * projected_rate) / 12, 2)
         rows.append({
             'employee': employee,
             'basic_pay': round(basic_pay, 2),
-            'thirteenth_month': round(basic_pay / 12, 2),
+            'thirteenth_month': earned_thirteenth,
+            'offered_amount': offered_amount,
+            'projected_days': projected_days,
+            'projected_rate': projected_rate,
+            'projection_error': projection_error,
+            'commitment': commitment,
             'payroll_periods': payroll_periods,
             'attendance_basic': round(attendance_basic, 2),
             'payroll_basic': round(payroll_basic, 2),
@@ -7923,6 +7983,7 @@ def build_thirteenth_month_rows(year, employee_id=None):
             'holiday_days': holiday_days,
             'holiday_excluded': round(holiday_excluded, 2),
         })
+        rows[-1]['review_fingerprint'] = thirteenth_month_review_fingerprint(rows[-1])
     return rows
 
 
@@ -7963,12 +8024,14 @@ def thirteenth_month_pdf(year, rows, verification):
     pdf.drawString(50, 720, 'Unpaid absences, late time, half-day, undertime, and HWOP reduce the basis only')
     pdf.drawString(50, 705, 'when they reduce earned basic pay; they are not deducted again from 13th-month pay')
     pdf.drawString(50, 690, 'Excluded from basis: overtime, allowances, incentives, statutory deductions, and loans')
+    pdf.drawString(50, 675, 'Proposed amounts may include a December advance; approval locks a minimum, not payment.')
 
-    y = 655
+    y = 650
     pdf.setFont('Helvetica-Bold', 9)
     pdf.drawString(50, y, 'Employee')
-    pdf.drawString(300, y, 'Basic Pay Earned')
-    pdf.drawString(440, y, '13th-Month Pay')
+    pdf.drawString(250, y, 'Basic Earned')
+    pdf.drawString(350, y, 'Earned 13th')
+    pdf.drawString(455, y, 'Proposed Pay')
     y -= 18
     pdf.setFont('Helvetica', 9)
     for row in rows:
@@ -7976,9 +8039,10 @@ def thirteenth_month_pdf(year, rows, verification):
             pdf.showPage()
             y = 750
             pdf.setFont('Helvetica', 9)
-        pdf.drawString(50, y, row['employee'].full_name()[:36])
-        pdf.drawRightString(390, y, f'PHP {row["basic_pay"]:,.2f}')
-        pdf.drawRightString(540, y, f'PHP {row["thirteenth_month"]:,.2f}')
+        pdf.drawString(50, y, row['employee'].full_name()[:30])
+        pdf.drawRightString(330, y, f'PHP {row["basic_pay"]:,.2f}')
+        pdf.drawRightString(430, y, f'PHP {row["thirteenth_month"]:,.2f}')
+        pdf.drawRightString(540, y, f'PHP {row["offered_amount"]:,.2f}')
         y -= 16
         if row['calculation_warnings']:
             pdf.setFont('Helvetica-Bold', 8)
@@ -8005,8 +8069,9 @@ def thirteenth_month_pdf(year, rows, verification):
     pdf.setFont('Helvetica-Bold', 9)
     incomplete = any(row['calculation_warnings'] for row in rows)
     pdf.drawString(50, max(y - 16, 54), 'VERIFIED SUBTOTAL (INCOMPLETE)' if incomplete else 'TOTAL')
-    pdf.drawRightString(390, max(y - 16, 54), f'PHP {total_basic:,.2f}')
-    pdf.drawRightString(540, max(y - 16, 54), f'PHP {total_thirteenth:,.2f}')
+    pdf.drawRightString(330, max(y - 16, 54), f'PHP {total_basic:,.2f}')
+    pdf.drawRightString(430, max(y - 16, 54), f'PHP {total_thirteenth:,.2f}')
+    pdf.drawRightString(540, max(y - 16, 54), f'PHP {sum(row["offered_amount"] for row in rows):,.2f}')
     pdf.setFont('Helvetica-Oblique', 8)
     pdf.drawString(50, 35, f'Document ID: {verification["document_id"]}')
     pdf.drawString(50, 23, 'Scan QR to verify this report.')
@@ -8016,6 +8081,156 @@ def thirteenth_month_pdf(year, rows, verification):
     pdf.save()
     buffer.seek(0)
     return buffer
+
+
+def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=landscape(letter))
+
+    def page_header():
+        pdf.setFont('Helvetica-Bold', 13)
+        pdf.drawString(30, 580, f'{year} 13TH-MONTH PAY ACKNOWLEDGMENT SHEET')
+        pdf.setFont('Helvetica-Bold', 9)
+        pdf.drawRightString(762, 580, 'APPROVED' if approved else 'PREVIEW - NOT FOR SIGNATURE')
+        pdf.setFont('Helvetica', 9)
+        pdf.drawString(30, 562, f'Company: {company}')
+        pdf.drawString(30, 548, f'Period: January 1 - December 31, {year}')
+        pdf.drawString(300, 548, 'Release date: ______________  Payment method: ______________')
+        pdf.drawString(30, 532, 'Sign only after review and actual receipt of the amount written in Amount Received.')
+        pdf.drawString(30, 519, '* Needs review: recorded basis is incomplete or unverified.')
+        pdf.drawString(30, 506, 'Amounts may include a December advance; receipt does not waive any remaining entitlement.')
+        pdf.setFont('Helvetica-Bold', 7)
+        for x, label in (
+            (30, 'No.'), (53, 'Employee'), (195, 'Position'), (280, 'Basic earned'),
+            (365, 'Proposed pay'), (455, 'Amount received'), (555, 'Signature'), (690, 'Date signed'),
+        ):
+            pdf.drawString(x, 486, label)
+        pdf.line(30, 480, 762, 480)
+        return 480
+
+    y = page_header()
+    for index, row in enumerate(rows, 1):
+        names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
+        positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
+        height = max(34, 12 * max(len(names), len(positions)) + 12)
+        if y - height < 85:
+            pdf.showPage()
+            y = page_header()
+        pdf.setFont('Helvetica', 8)
+        pdf.drawString(30, y - 15, str(index))
+        for line_no, name in enumerate(names):
+            pdf.drawString(53, y - 15 - line_no * 12, name)
+        for line_no, position in enumerate(positions):
+            pdf.drawString(195, y - 15 - line_no * 12, position)
+        pdf.drawRightString(350, y - 15, f'PHP {row["basic_pay"]:,.2f}')
+        pdf.drawRightString(444, y - 15, f'PHP {row["offered_amount"]:,.2f}')
+        if row['offered_amount'] > row['thirteenth_month']:
+            pdf.setFont('Helvetica', 6)
+            pdf.drawRightString(
+                444, y - 27,
+                f'Above earned: PHP {row["offered_amount"] - row["thirteenth_month"]:,.2f}',
+            )
+            pdf.setFont('Helvetica', 8)
+        if row['calculation_warnings']:
+            pdf.drawString(447, y - 15, '*')
+        y -= height
+        pdf.line(30, y, 762, y)
+
+    if y < 145:
+        pdf.showPage()
+        y = page_header()
+    pdf.setFont('Helvetica-Bold', 8)
+    pdf.drawString(30, y - 18, 'TOTAL APPROVED' if approved else 'TOTAL PROPOSED')
+    pdf.drawRightString(350, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
+    pdf.drawRightString(444, y - 18, f'PHP {sum(row["offered_amount"] for row in rows):,.2f}')
+    pdf.setFont('Helvetica', 8)
+    pdf.drawString(30, y - 55, 'Prepared by: __________________________  Date: __________')
+    pdf.drawString(390, y - 55, 'Approved / released by: __________________________  Date: __________')
+    pdf.save()
+    buffer.seek(0)
+    return buffer
+
+
+def approve_thirteenth_month_minimum(row, year, as_of, approved_by):
+    if row['commitment'] is None:
+        db.session.add(ThirteenthMonthCommitment(
+            employee_id=row['employee'].id,
+            year=year,
+            guaranteed_amount=Decimal(str(row['offered_amount'])),
+            earned_basic_at_approval=Decimal(str(row['basic_pay'])),
+            projected_days=row['projected_days'],
+            projected_daily_rate=Decimal(str(row['projected_rate'])),
+            as_of=as_of,
+            approved_by=approved_by,
+        ))
+
+
+@app.route('/13th-month/acknowledgment', methods=['POST'])
+@login_required
+def thirteenth_month_acknowledgment():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    year = request.form.get('year', type=int)
+    company = request.form.get('company', '').strip()
+    selected_values = request.form.getlist('employee_id')
+    if (year is None or year < 2000 or year > datetime.now(ZoneInfo('Asia/Manila')).year
+            or not company or not selected_values
+            or any(len(value) > 10 or not value.isascii() or not value.isdigit() for value in selected_values)):
+        abort(400, 'Select a valid year, company and staff.')
+    selected = {int(value) for value in selected_values}
+    if len(selected) != len(selected_values):
+        abort(400, 'Select each staff member only once.')
+    action = request.form.get('action')
+    if action not in {'preview', 'approve'}:
+        abort(400, 'Choose preview or approval.')
+
+    def selected_rows():
+        return [
+            row for row in build_thirteenth_month_rows(year)
+            if row['employee'].id in selected
+            and not row['employee'].is_archived
+            and not row['employee'].registration_pending
+            and (row['employee'].company or '').strip() == company
+            and row['offered_amount'] > 0
+        ]
+
+    rows = selected_rows()
+    if len(rows) != len(selected):
+        abort(400, 'Selected staff must have a computed amount and belong to the same company.')
+    if action == 'approve':
+        if request.form.get('reviewed') != '1':
+            abort(400, 'Review the amounts and warnings before approving.')
+        for employee_id in sorted(selected):
+            lock_attendance_employee(employee_id)
+        db.session.expire_all()
+        rows = selected_rows()
+        if len(rows) != len(selected) or any(row['projection_error'] for row in rows):
+            abort(409, 'Staff or projection changed. Reload the report and review it again.')
+        if any(
+            request.form.get(f'expected_{row["employee"].id}') != f'{row["offered_amount"]:.2f}'
+            or request.form.get(f'review_{row["employee"].id}') != row['review_fingerprint']
+            for row in rows
+        ):
+            abort(409, 'The calculation or warnings changed. Reload the report and review them again.')
+    pdf = thirteenth_month_acknowledgment_pdf(year, company, rows, approved=action == 'approve')
+    if action == 'approve':
+        for row in rows:
+            approve_thirteenth_month_minimum(row, year, thirteenth_month_as_of(), current_user.id)
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            logger.exception('Could not approve group 13th-month minimums for %s.', company)
+            abort(500, 'Approval could not be saved; no signature sheet was issued.')
+    return send_file(
+        pdf,
+        as_attachment=True,
+        download_name=f'13th_Month_Acknowledgment_{year}.pdf',
+        mimetype='application/pdf',
+    )
 
 
 @app.route('/13th-month')
@@ -8055,6 +8270,22 @@ def thirteenth_month():
         total_thirteenth=total_thirteenth,
         incomplete=any(row['calculation_warnings'] for row in rows),
         is_admin=has_payroll_access,
+        acknowledgment_groups={
+            company: [
+                row for row in rows
+                if (row['employee'].company or '').strip() == company
+                and not row['employee'].is_archived
+                and not row['employee'].registration_pending
+                and row['offered_amount'] > 0
+            ]
+            for company in sorted({
+                (row['employee'].company or '').strip()
+                for row in rows
+                if (row['employee'].company or '').strip()
+            })
+        } if has_payroll_access else {},
+        acknowledgment_csrf=session.setdefault('thirteenth_ack_csrf', secrets.token_urlsafe(32))
+        if has_payroll_access else None,
     )
 
 
@@ -8901,6 +9132,23 @@ def medical_assistance_no_cache(response):
     return response
 
 
+def thirteenth_month_receipt_body(employee, year, row):
+    commitment = row['commitment']
+    projected_days = commitment.projected_days if commitment else row['projected_days']
+    return (
+        f'Employee: {employee.full_name()}\n'
+        f'Calendar year: {year}\n'
+        f'Recorded earned 13th-month subtotal: PHP {row["thirteenth_month"]:,.2f}\n'
+        f'Proposed 13th-month payment including any December advance: PHP {row["offered_amount"]:,.2f}\n'
+        f'Projected December workdays at approval: {projected_days}\n'
+        'Payment date: ____________________\n\n'
+        'I acknowledge receiving the proposed payment stated above. Sign only after '
+        'the amount has actually been received. This unsigned form is not proof of payment.\n\n'
+        'The amount is based on available records. Any higher earned entitlement remains '
+        'payable; this receipt is not a waiver of any remaining entitlement.'
+    )
+
+
 @app.route('/hr-documents', methods=['GET', 'POST'])
 @login_required
 def hr_documents():
@@ -8924,25 +9172,14 @@ def hr_documents():
             if year is None or year < 2000 or year > datetime.now(ZoneInfo('Asia/Manila')).year:
                 abort(400, 'Select a valid calendar year.')
             row = build_thirteenth_month_rows(year, employee.id)[0]
-            if row['calculation_warnings'] or row['thirteenth_month'] <= 0:
+            if row['calculation_warnings'] or row['projection_error'] or row['offered_amount'] <= 0:
                 flash('Receipt not created: review the 13th-month calculation and its warnings first.', 'danger')
                 return redirect(url_for('hr_documents'))
-            amount = row['thirteenth_month']
             document = HRDocument(
                 employee_id=employee.id,
                 document_type='13th Month Receipt',
                 subject=f'{year} 13th-Month Pay Acknowledgment Receipt',
-                body=(
-                    f'Employee: {employee.full_name()}\n'
-                    f'Calendar year: {year}\n'
-                    f'Computed 13th-month amount: PHP {amount:,.2f}\n'
-                    'Payment date: ____________________\n\n'
-                    'I acknowledge receiving the amount stated above as my 13th-month '
-                    'payment for the stated year. Sign only after the amount has actually '
-                    'been received. This unsigned form is not proof of payment.\n\n'
-                    'The computed amount is based on available records and must be reviewed '
-                    'before payment. It is not a waiver of any remaining entitlement.'
-                ),
+                body=thirteenth_month_receipt_body(employee, year, row),
                 related_reference=f'13th month {year}',
                 status='Draft',
                 created_by=current_user.id,
@@ -9220,7 +9457,9 @@ def hr_documents():
         if action == 'issue':
             if not is_admin:
                 return 'Access denied', 403
-            document = HRDocument.query.get_or_404(request.form.get('document_id', type=int))
+            document = HRDocument.query.filter_by(
+                id=request.form.get('document_id', type=int)
+            ).with_for_update().first_or_404()
             if document.archived_at is not None:
                 return 'Archived documents must be restored before updating.', 409
             if document.status != 'Draft':
@@ -9228,6 +9467,26 @@ def hr_documents():
             if document.employee.is_archived or document.employee.registration_pending:
                 flash('This employee is not active. Restore the account before issuing the document.', 'warning')
                 return redirect(url_for('hr_documents'))
+            receipt_row = None
+            receipt_year = None
+            if document.document_type == '13th Month Receipt':
+                submitted = request.form.get('csrf_token', '')
+                if not secrets.compare_digest(csrf_token.encode(), submitted.encode()):
+                    abort(400)
+                match = re.fullmatch(r'13th month (\d{4})', document.related_reference or '')
+                if not match or document.attachment_filename:
+                    return 'Create a new computed 13th-month receipt draft.', 409
+                receipt_year = int(match.group(1))
+                lock_attendance_employee(document.employee_id)
+                db.session.refresh(document.employee)
+                receipt_rows = build_thirteenth_month_rows(receipt_year, document.employee_id)
+                if not receipt_rows:
+                    return 'The employee is not eligible for this receipt.', 409
+                receipt_row = receipt_rows[0]
+                if (receipt_row['calculation_warnings'] or receipt_row['projection_error']
+                        or receipt_row['offered_amount'] <= 0
+                        or document.body != thirteenth_month_receipt_body(document.employee, receipt_year, receipt_row)):
+                    return 'The calculation changed or needs review. Create a new receipt draft.', 409
             if document.document_type == 'Liability Agreement' and (
                 not document.signature_required
                 or not document.attachment_filename
@@ -9307,6 +9566,10 @@ def hr_documents():
                     attachment_bytes = hr_document_pdf(document).getvalue()
                     attachment_name = f'Loan_Agreement_HRD-{document.id:06d}.pdf'
                 email_attachments = [(attachment_name, attachment_bytes, 'application/pdf')]
+            if receipt_row is not None:
+                approve_thirteenth_month_minimum(
+                    receipt_row, receipt_year, thirteenth_month_as_of(), current_user.id,
+                )
             document.status = 'Issued'
             document.issued_at = datetime.utcnow()
             document.updated_at = datetime.utcnow()

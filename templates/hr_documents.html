@@ -54,7 +54,7 @@
   {% if is_admin %}
   <section class="panel">
     <h2>13th-Month Pay Receipt</h2>
-    <p>Create a draft using the current computed amount. Review it before issuing; sign only after payment is received. Incomplete calculations cannot be used.</p>
+    <p>Create a draft using the current computed amount, including any December advance. Issuing locks the approved minimum but does not record payment. Sign only after payment is received; incomplete calculations cannot be used.</p>
     <form method="POST" class="grid">
       <input type="hidden" name="action" value="create_thirteenth_receipt">
       <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
@@ -156,6 +156,7 @@
           <form method="POST">
             <input type="hidden" name="action" value="issue">
             <input type="hidden" name="document_id" value="{{ document.id }}">
+            <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
             <button class="btn" type="submit">Issue to Employee</button>
           </form>
           {% endif %}

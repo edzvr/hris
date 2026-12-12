@@ -53,3 +53,24 @@ def test_allowance_split_migration_is_idempotent_and_defaults_off():
         assert connection.exec_driver_sql(
             'SELECT de_minimis_split_start FROM employees WHERE id = 1'
         ).scalar_one() is None
+
+
+def test_thirteenth_month_commitment_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f2b3c4d5e6f7_add_thirteenth_month_commitments.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_commitment_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        inspector = sa.inspect(connection)
+        assert 'thirteenth_month_commitments' in inspector.get_table_names()
+        assert {'employee_id', 'year'} == set(
+            inspector.get_unique_constraints('thirteenth_month_commitments')[0]['column_names']
+        )

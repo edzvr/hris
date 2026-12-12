@@ -1,6 +1,7 @@
 import json
 from datetime import date, datetime, timedelta
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from pypdf import PdfReader
@@ -10,11 +11,13 @@ from hris import (
     app,
     build_thirteenth_month_rows,
     daily_rate_on,
+    remaining_december_workdays,
     record_daily_rate_change,
     seed_trece_minimum_wage_history,
+    thirteenth_month_acknowledgment_pdf,
     thirteenth_month_pdf,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, db
 
 
 def at(day, hour):
@@ -30,6 +33,7 @@ def free_weekday(start, used):
 
 def cleanup(employee_id, holiday_id=None):
     db.session.rollback()
+    ThirteenthMonthCommitment.query.filter_by(employee_id=employee_id).delete()
     Payroll.query.filter_by(employee_id=employee_id).delete()
     DailyRateHistory.query.filter_by(employee_id=employee_id).delete()
     Attendance.query.filter_by(employee_id=employee_id).delete()
@@ -209,6 +213,7 @@ def test_finalized_payroll_with_attendance_warns_when_unverified_or_lower(payrol
 
 def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypatch):
     year = datetime.now().year
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(year, 11, 1))
     with app.app_context():
         admin = Employee(first_name='Receipt', last_name='Admin', role='admin')
         other = Employee(first_name='Receipt', last_name='Other', role='staff')
@@ -250,7 +255,13 @@ def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypa
         assert client.get(f'/hr-documents/{doc_id}/download').status_code == 403
         with client.session_transaction() as session:
             session['_user_id'] = str(admin_id)
-        assert client.post('/hr-documents', data={'action': 'issue', 'document_id': doc_id}).status_code == 302
+        assert client.post('/hr-documents', data={'action': 'issue', 'document_id': doc_id}).status_code == 400
+        assert client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': doc_id, 'csrf_token': 'receipt-token',
+        }).status_code == 302
+        with app.app_context():
+            commitment = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
+            assert float(commitment.guaranteed_amount) == 53.75
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
         response = client.get(f'/hr-documents/{doc_id}/download')
@@ -262,6 +273,7 @@ def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypa
         with app.app_context():
             HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').delete()
             PayslipVerification.query.filter_by(employee_id=payroll_staff).delete()
+            ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).delete()
             db.session.delete(db.session.get(Employee, admin_id))
             db.session.delete(db.session.get(Employee, other_id))
             db.session.commit()
@@ -293,6 +305,162 @@ def test_receipt_creation_rejects_incomplete_calculation(payroll_staff):
             assert HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').count() == 0
     finally:
         with app.app_context():
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll_staff, monkeypatch):
+    year = 2026
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
+    with app.app_context():
+        admin = Employee(first_name='Sheet', last_name='Admin', role='admin')
+        other = Employee(first_name='Other', last_name='Company', role='staff',
+                         company='Auto Expert', daily_rate=645)
+        db.session.add_all([admin, other])
+        db.session.flush()
+        admin_id, other_id = admin.id, other.id
+        day = free_weekday(date(year, 1, 5), set())
+        db.session.add_all([
+            attended(payroll_staff, day),
+            attended(other_id, day),
+            Payroll(employee_id=payroll_staff, cutoff_start=day,
+                    cutoff_end=day + timedelta(days=6), is_paid=True),
+        ])
+        db.session.commit()
+    client = app.test_client()
+    payload = {'year': year, 'company': 'Trece-Uno', 'employee_id': str(payroll_staff),
+               'csrf_token': 'sheet-token', 'action': 'preview'}
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'sheet-token'
+        assert client.post('/13th-month/acknowledgment', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        report = client.get(f'/13th-month?year={year}')
+        assert report.status_code == 200
+        assert b'Group Acknowledgment Sheet' in report.data and b'Needs review' in report.data
+        assert client.post('/13th-month/acknowledgment', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/acknowledgment', data={
+            **payload, 'employee_id': [str(payroll_staff), str(other_id)],
+        }).status_code == 400
+        assert client.post('/13th-month/acknowledgment', data={
+            **payload, 'employee_id': [str(payroll_staff), 'invalid'],
+        }).status_code == 400
+        response = client.post('/13th-month/acknowledgment', data=payload)
+        assert response.status_code == 200 and response.mimetype == 'application/pdf'
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'Basic Fallback' in text and 'Other Company' not in text
+        assert 'PHP 967.50' in text and '* Needs review' in text
+        assert 'PREVIEW - NOT FOR SIGNATURE' in text
+        assert 'only after review and actual receipt' in text
+        assert 'does not waive any remaining entitlement' in text
+        assert 'Above earned: PHP 913.75' in text
+        with app.app_context():
+            fingerprint = build_thirteenth_month_rows(year, payroll_staff)[0]['review_fingerprint']
+        approval = {**payload, 'action': 'approve', 'reviewed': '1',
+                    f'expected_{payroll_staff}': '967.50', f'review_{payroll_staff}': fingerprint}
+        assert client.post('/13th-month/acknowledgment', data={**approval, 'reviewed': ''}).status_code == 400
+        assert client.post('/13th-month/acknowledgment', data={
+            **approval, f'expected_{payroll_staff}': '100.00',
+        }).status_code == 409
+        response = client.post('/13th-month/acknowledgment', data=approval)
+        assert response.status_code == 200
+        with app.app_context():
+            saved = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
+            assert float(saved.guaranteed_amount) == 967.50 and saved.projected_days == 17
+            db.session.add(attended(payroll_staff, date(2026, 12, 14)))
+            db.session.commit()
+        monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 20))
+        with app.app_context():
+            row = build_thirteenth_month_rows(year, payroll_staff)[0]
+            assert row['thirteenth_month'] == 107.50 and row['offered_amount'] == 967.50
+            db.session.add(Payroll(
+                employee_id=payroll_staff, cutoff_start=date(2026, 2, 7),
+                cutoff_end=date(2026, 2, 13), is_paid=True, payslip_snapshot=saved_earnings(12000),
+            ))
+            db.session.commit()
+            row = build_thirteenth_month_rows(year, payroll_staff)[0]
+            assert row['thirteenth_month'] == row['offered_amount'] == 1107.50
+            assert float(ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).one().guaranteed_amount) == 967.50
+    finally:
+        with app.app_context():
+            ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).delete()
+            Attendance.query.filter_by(employee_id=other_id).delete()
+            Employee.query.filter(Employee.id.in_([admin_id, other_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
+def test_group_acknowledgment_paginates_without_losing_staff():
+    rows = [
+        {'employee': SimpleNamespace(full_name=lambda i=i: f'Staff Member {i}', job_description='Staff'),
+         'basic_pay': 1200, 'thirteenth_month': 100, 'offered_amount': 100, 'calculation_warnings': []}
+        for i in range(1, 26)
+    ]
+    pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', rows)
+    pages = PdfReader(BytesIO(pdf.getvalue())).pages
+    text = '\n'.join(page.extract_text() for page in pages)
+    assert len(pages) > 1
+    assert all(f'Staff Member {i}' in text for i in range(1, 26))
+    assert 'PHP 2,500.00' in text and 'Approved / released by' in text
+
+
+def test_december_projection_excludes_sundays_and_already_recorded_days():
+    assert remaining_december_workdays(date(2026, 12, 12), set()) == 17
+    assert remaining_december_workdays(date(2026, 12, 12), {date(2026, 12, 12)}) == 16
+    assert remaining_december_workdays(date(2026, 12, 12), {date(2026, 12, 12), date(2026, 12, 14)}) == 15
+    assert remaining_december_workdays(date(2027, 12, 12), set()) == 0
+
+
+def test_december_projection_does_not_repeat_finalized_payroll_without_attendance(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
+    with app.app_context():
+        db.session.add(attended(payroll_staff, date(2026, 9, 7)))
+        db.session.add(Payroll(
+            employee_id=payroll_staff, cutoff_start=date(2026, 12, 12),
+            cutoff_end=date(2026, 12, 18), is_paid=True, payslip_snapshot=saved_earnings(3870),
+        ))
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 4515
+        assert row['projected_days'] == 11
+        assert row['offered_amount'] == 967.50
+
+
+def test_receipt_issue_rejects_stale_projection(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
+    with app.app_context():
+        admin = Employee(first_name='Stale', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add(attended(payroll_staff, date(2026, 9, 7)))
+        db.session.commit()
+        admin_id = admin.id
+    client = app.test_client()
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['_fresh'] = True
+            session['hr_document_csrf'] = 'receipt-token'
+        assert client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': 2026,
+        }).status_code == 302
+        with app.app_context():
+            document = HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').one()
+            doc_id = document.id
+            db.session.add(attended(payroll_staff, date(2026, 12, 12)))
+            db.session.commit()
+        response = client.post('/hr-documents', data={
+            'action': 'issue', 'document_id': doc_id, 'csrf_token': 'receipt-token',
+        })
+        assert response.status_code == 409
+        with app.app_context():
+            assert db.session.get(HRDocument, doc_id).status == 'Draft'
+            assert ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).count() == 0
+    finally:
+        with app.app_context():
+            HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').delete()
             db.session.delete(db.session.get(Employee, admin_id))
             db.session.commit()
 

@@ -652,6 +652,22 @@ class Payroll(db.Model):
     payslip_snapshot = db.Column(db.Text, nullable=True)
 
 
+class ThirteenthMonthCommitment(db.Model):
+    __tablename__ = "thirteenth_month_commitments"
+    __table_args__ = (db.UniqueConstraint("employee_id", "year"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    guaranteed_amount = db.Column(db.Numeric(12, 2), nullable=False)
+    earned_basic_at_approval = db.Column(db.Numeric(12, 2), nullable=False)
+    projected_days = db.Column(db.Integer, nullable=False)
+    projected_daily_rate = db.Column(db.Numeric(12, 2), nullable=False)
+    as_of = db.Column(db.Date, nullable=False)
+    approved_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    approved_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class EmployeeLiability(db.Model):
     __tablename__ = "employee_liabilities"
 
