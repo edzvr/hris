@@ -47,6 +47,108 @@ def log_in(client, employee):
         session['_fresh'] = True
 
 
+def test_split_allowance_persists_and_appears_in_payslip_and_summary():
+    start = date(2026, 12, 12)
+    with app.app_context():
+        admin = Employee(first_name='Split', last_name='Admin', role='admin')
+        staff = Employee(
+            first_name='Split', last_name='Staff', role='staff', company='Trece-Uno',
+            daily_rate=645, rice_allowance_per_day=175, de_minimis_split_start=start,
+        )
+        db.session.add_all([admin, staff])
+        db.session.flush()
+        admin_id, staff_id = admin.id, staff.id
+        for day in (12, 14, 15, 16, 17, 18):
+            db.session.add(Attendance(
+                employee_id=staff.id, company='Trece-Uno', date=date(2026, 12, day),
+                clock_in=datetime(2026, 12, day, 8), clock_out=datetime(2026, 12, day, 17),
+                status='Present',
+            ))
+        record = Payroll(employee_id=staff.id, cutoff_start=start, cutoff_end=date(2026, 12, 18))
+        db.session.add(record)
+        db.session.flush()
+        values = hris.calculate_payroll_snapshot(staff, record, start, start + timedelta(days=7))
+        hris.save_payroll_snapshot(record, values)
+        record.is_paid = True
+        db.session.commit()
+        client = app.test_client()
+        log_in(client, admin)
+    try:
+        page = client.get(f'/payroll/{staff_id}?cutoff_start=2026-12-12')
+        assert page.status_code == 200
+        for text in ('Rice Subsidy', 'Laundry Allowance', 'Uniform Allowance', '735.00', '115.50', '199.50'):
+            assert text in page.get_data(as_text=True)
+        summary = client.get('/payroll/summary?company=Trece-Uno&cutoff_start=2026-12-12&view=true')
+        assert summary.status_code == 200
+        assert 'Laundry Allowance' in summary.get_data(as_text=True)
+        pdf = client.get(f'/payroll/{staff_id}?cutoff_start=2026-12-12&download=true')
+        assert pdf.status_code == 200
+        text = ''.join(page.extract_text() or '' for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert all(label in text for label in ('Rice Subsidy', 'Laundry Allowance', 'Uniform Allowance'))
+        with app.app_context():
+            saved = Payroll.query.filter_by(employee_id=staff_id).one()
+            assert saved.is_paid and saved.withholding_tax == 0
+            assert hris.build_payslip_breakdown(db.session.get(Employee, staff_id), saved)['allowance_split']['categories'] == {
+                'rice': 735, 'laundry': 115.5, 'uniform': 199.5,
+            }
+    finally:
+        with app.app_context():
+            PayslipVerification.query.filter_by(employee_id=staff_id).delete()
+            Payroll.query.filter_by(employee_id=staff_id).delete()
+            Attendance.query.filter_by(employee_id=staff_id).delete()
+            Employee.query.filter(Employee.id.in_([admin_id, staff_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
+def test_allowance_split_activation_requires_admin_and_blocks_existing_finalized_payroll():
+    with app.app_context():
+        admin = Employee(first_name='Split', last_name='Admin', role='admin')
+        staff = Employee(first_name='Split', last_name='Staff', role='staff',
+                         company='Trece-Uno', rice_allowance_per_day=175)
+        db.session.add_all([admin, staff])
+        db.session.commit()
+        admin_id, staff_id = admin.id, staff.id
+        client = app.test_client()
+        log_in(client, admin)
+    try:
+        with client.session_transaction() as session:
+            session['allowance_split_csrf'] = 'split-test-token'
+            session['_user_id'] = str(staff_id)
+        denied = client.post(
+            f'/payroll/{staff_id}/enable-allowance-split',
+            data={'allowance_split_csrf': 'split-test-token'},
+        )
+        assert denied.status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post(f'/payroll/{staff_id}/enable-allowance-split').status_code == 400
+        response = client.post(
+            f'/payroll/{staff_id}/enable-allowance-split',
+            data={'allowance_split_csrf': 'split-test-token', 'cutoff_start': '2026-12-12'},
+        )
+        assert response.status_code == 302
+        with app.app_context():
+            employee = db.session.get(Employee, staff_id)
+            assert employee.de_minimis_split_start == date(2026, 12, 12)
+            employee.de_minimis_split_start = None
+            db.session.add(Payroll(employee_id=staff_id, cutoff_start=date(2026, 12, 12),
+                                   cutoff_end=date(2026, 12, 18), is_paid=True))
+            db.session.commit()
+        response = client.post(
+            f'/payroll/{staff_id}/enable-allowance-split',
+            data={'allowance_split_csrf': 'split-test-token', 'cutoff_start': '2026-12-12'},
+            follow_redirects=True,
+        )
+        assert b'Finalized payroll exists' in response.data
+        with app.app_context():
+            assert db.session.get(Employee, staff_id).de_minimis_split_start is None
+    finally:
+        with app.app_context():
+            Payroll.query.filter_by(employee_id=staff_id).delete()
+            Employee.query.filter(Employee.id.in_([admin_id, staff_id])).delete(synchronize_session=False)
+            db.session.commit()
+
+
 def test_admin_can_grant_staff_admin_payroll_access_from_profile():
     with app.app_context():
         admin = Employee(first_name='Payroll', last_name='Owner', role='admin')

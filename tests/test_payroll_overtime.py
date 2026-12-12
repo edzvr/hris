@@ -1,4 +1,5 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+import json
 from math import isclose
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from hris import (
     apply_overtime_details,
     attendance_overtime_is_payable,
     attendance_overtime_status,
+    AllowanceSplitError,
     biometric_work_hours,
     build_payslip_breakdown,
     de_minimis_allowance_breakdown,
@@ -21,6 +23,7 @@ from hris import (
     payroll_attendance_records,
     payroll_statutory_deductions,
     payroll_worked_days_count,
+    payroll_allowance_breakdown,
     rice_allowance_breakdown,
     rice_allowance_month_context,
     other_de_minimis_monthly_total,
@@ -35,6 +38,108 @@ from utils.helpers import (
     compute_weekly_deductions,
     compute_weekly_employer_deductions,
 )
+
+
+@pytest.mark.parametrize(
+    "days,expected_exempt,expected_excess",
+    [(6, 1050, 0), (15, 2625, 0), (22, 3566.67, 283.33), (26, 3566.67, 983.33)],
+)
+def test_daily_allowance_split_respects_category_limits(days, expected_exempt, expected_excess):
+    employee = SimpleNamespace(
+        id=1, company='Trece-Uno', rice_allowance_per_day=175,
+        de_minimis_split_start=date(2026, 12, 12),
+    )
+    attendance = [
+        SimpleNamespace(date=date(2027, 1, day))
+        for day in range(1, 32) if date(2027, 1, day).weekday() != 6
+    ][:days]
+    with app.app_context(), patch('hris.Payroll.query') as query:
+        query.filter.return_value.all.return_value = []
+        exempt, excess, split = payroll_allowance_breakdown(
+            employee, date(2027, 1, 1), date(2027, 2, 1), attendance,
+        )
+    assert exempt == pytest.approx(expected_exempt)
+    assert excess == pytest.approx(expected_excess)
+    assert split['categories'] == {
+        'rice': days * 122.5, 'laundry': days * 19.25, 'uniform': days * 33.25,
+    }
+
+
+def test_allowance_split_uses_saved_monthly_and_annual_history():
+    employee = SimpleNamespace(
+        id=1, company='Trece-Uno', rice_allowance_per_day=175,
+        de_minimis_split_start=date(2026, 12, 12),
+    )
+    history = [
+        SimpleNamespace(id=1, cutoff_start=date(2027, 3, 6), payslip_snapshot=json.dumps({'allowance_split': {
+            'by_month': {'2027-03': {'rice': 0, 'laundry': 0, 'uniform': 7330}}
+        }})),
+        SimpleNamespace(id=2, cutoff_start=date(2027, 12, 4), payslip_snapshot=json.dumps({'allowance_split': {
+            'by_month': {'2027-12': {'rice': 2450, 'laundry': 385, 'uniform': 660}}
+        }})),
+    ]
+    with app.app_context(), patch('hris.Payroll.query') as query:
+        query.filter.return_value.all.return_value = history
+        exempt, excess, split = payroll_allowance_breakdown(
+            employee, date(2027, 12, 18), date(2027, 12, 25),
+            [SimpleNamespace(date=date(2027, 12, 20))],
+        )
+    assert exempt == pytest.approx(71.67)
+    assert excess == pytest.approx(103.33)
+    assert split['categories']['uniform'] == 33.25
+
+
+def test_allowance_split_refuses_missing_finalized_history():
+    employee = SimpleNamespace(
+        id=1, company='Trece-Uno', rice_allowance_per_day=175,
+        de_minimis_split_start=date(2026, 12, 12),
+    )
+    with app.app_context(), patch('hris.Payroll.query') as query:
+        query.filter.return_value.all.return_value = [SimpleNamespace(id=2, cutoff_start=date(2026, 12, 12), payslip_snapshot=None)]
+        with pytest.raises(AllowanceSplitError):
+            payroll_allowance_breakdown(employee, date(2026, 12, 19), date(2026, 12, 26), [])
+
+
+def test_allowance_split_counts_legacy_rice_paid_after_start():
+    employee = SimpleNamespace(
+        id=1, company='Trece-Uno', rice_allowance_per_day=175,
+        de_minimis_split_start=date(2026, 12, 12),
+    )
+    previous = SimpleNamespace(
+        id=2, cutoff_start=date(2026, 12, 5), cutoff_end=date(2026, 12, 11),
+        payslip_snapshot=json.dumps({'rice_allowance_per_day': 175, 'rice_allowance_days': 6}),
+    )
+    dates = [date(2026, 12, day) for day in range(12, 32) if date(2026, 12, day).weekday() != 6][:15]
+    with app.app_context(), patch('hris.Payroll.query') as query:
+        query.filter.return_value.all.return_value = [previous]
+        exempt, excess, _ = payroll_allowance_breakdown(
+            employee, date(2026, 12, 12), date(2027, 1, 1),
+            [SimpleNamespace(date=day) for day in dates],
+        )
+    assert exempt == pytest.approx(2237.5)
+    assert excess == pytest.approx(387.5)
+
+
+def test_allowance_split_resets_monthly_and_annual_limits_across_year():
+    employee = SimpleNamespace(
+        id=1, company='Trece-Uno', rice_allowance_per_day=175,
+        de_minimis_split_start=date(2026, 12, 12),
+    )
+    previous = SimpleNamespace(
+        id=2, cutoff_start=date(2026, 12, 19),
+        payslip_snapshot=json.dumps({'allowance_split': {
+            'by_month': {'2026-12': {'rice': 2490, 'laundry': 390, 'uniform': 660}}
+        }}),
+    )
+    with app.app_context(), patch('hris.Payroll.query') as query:
+        query.filter.return_value.all.return_value = [previous]
+        exempt, excess, split = payroll_allowance_breakdown(
+            employee, date(2026, 12, 26), date(2027, 1, 2),
+            [SimpleNamespace(date=date(2026, 12, 31)), SimpleNamespace(date=date(2027, 1, 1))],
+        )
+    assert exempt == pytest.approx(201.67)
+    assert excess == pytest.approx(148.33)
+    assert set(split['by_month']) == {'2026-12', '2027-01'}
 
 
 def test_trece_sunday_scheduled_hours_are_automatically_approved_as_rest_day_ot():

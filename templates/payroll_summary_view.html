@@ -40,7 +40,7 @@
     </form>
     <p class="muted">By default, Saturday shows the previous cutoff; the new cutoff is selected on Sunday (Philippine time). You can select another cutoff.</p>
     <p class="muted">Downloaded PDFs exclude accounts marked by an admin; PDF totals include only the listed employees.</p>
-    <p class="muted">Gross includes non-taxable de minimis; displaying it here does not change saved payroll amounts.</p>
+    <p class="muted">Gross includes de minimis benefits; displaying it here does not change saved payroll amounts.</p>
     <p class="muted">Auto Expert staff: employee SSS, PhilHealth and Pag-IBIG deductions are temporarily zero from the November 7, 2026 cutoff. Employer shares and statutory remittance dues still apply. Adjusted saved payroll keeps all other saved amounts unchanged.</p>
 
     <table>
@@ -99,6 +99,20 @@
             {% endfor %}
         </tbody>
     </table>
+
+    {% if rows|selectattr('allowance_split')|list %}
+    <h2>Allowance Breakdown</h2>
+    <table>
+        <thead><tr><th>Employee</th><th>Benefit</th><th>Amount</th></tr></thead>
+        <tbody>
+        {% for row in rows if row.allowance_split %}
+            {% for label, amount in [('Rice Subsidy', row.allowance_split.categories.rice), ('Laundry Allowance', row.allowance_split.categories.laundry), ('Uniform Allowance', row.allowance_split.categories.uniform)] %}
+            {% if amount %}<tr><td>{{ row.employee.full_name() }}</td><td>{{ label }}</td><td>₱{{ amount|currency }}</td></tr>{% endif %}
+            {% endfor %}
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
 
     <h2>Attendance &amp; Loan Balance</h2>
     <table>

@@ -43,21 +43,22 @@
         </form>
 
         <h3>My OT Applications</h3>
-        <p>Requested hours are the submitted time range; payable OT follows payroll rules.</p>
+        <p>Requested hours are the submitted time range; payable OT follows payroll rules. Recorded time is when the application record was created; admin corrections can also create records.</p>
         <div class="table-wrap">
         <table>
-            <thead><tr><th>Date</th><th>Schedule</th><th>Requested Hours</th><th>Status</th><th>Reason</th></tr></thead>
+            <thead><tr><th>OT Date</th><th>Recorded / Submitted (PHT)</th><th>Schedule</th><th>Requested Hours</th><th>Status</th><th>Reason</th></tr></thead>
             <tbody>
             {% for application in applications %}
                 <tr>
                     <td>{{ application.ot_date }}</td>
+                    <td>{{ application.created_at|manila_datetime }}</td>
                     <td>{{ application.start_time.strftime('%H:%M') }} - {{ application.end_time.strftime('%H:%M') }}</td>
                     <td>{{ application|requested_ot_duration }}</td>
                     <td>{{ application.status }}</td>
                     <td>{{ application.reason }}</td>
                 </tr>
             {% else %}
-                <tr><td colspan="5">No OT applications yet.</td></tr>
+                <tr><td colspan="6">No OT applications yet.</td></tr>
             {% endfor %}
             </tbody>
         </table>

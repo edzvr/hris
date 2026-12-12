@@ -14,7 +14,7 @@ from hris import (
     seed_trece_minimum_wage_history,
     thirteenth_month_pdf,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, Payroll, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, db
 
 
 def at(day, hour):
@@ -136,9 +136,165 @@ def payroll_staff():
 def saved_earnings(basic_pay):
     return json.dumps({
         'snapshot_version': 1, 'attendance_issues': [],
-        'basic_pay': basic_pay, 'late_ut': 300, 'regular_overtime': 800,
+        'basic_pay': basic_pay, 'attendance_deduction': 0, 'regular_overtime': 800,
         'allowance': 300, 'rice_allowance': 200, 'incentives': 100,
     })
+
+
+def test_late_cannot_be_offset_by_work_after_shift(payroll_staff):
+    with app.app_context():
+        day = free_weekday(date(2026, 10, 5), set())
+        db.session.add(Attendance(
+            employee_id=payroll_staff, date=day, company='Trece-Uno', status='Late',
+            clock_in=at(day, 9), clock_out=at(day, 18),
+        ))
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 564.38
+        assert row['thirteenth_month'] == 47.03
+
+
+def test_snapshot_deduction_reconciles_basic_and_ambiguous_deduction_is_rejected(payroll_staff):
+    with app.app_context():
+        snapshot = json.loads(saved_earnings(1200))
+        snapshot.update(attendance_deduction=100, rest_day_pay=0, special_holiday=0, regular_holiday=0)
+        payroll = Payroll(employee_id=payroll_staff, cutoff_start=date(2026, 9, 5),
+                          cutoff_end=date(2026, 9, 11), is_paid=True,
+                          payslip_snapshot=json.dumps(snapshot))
+        db.session.add(payroll)
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 1100
+        snapshot['special_holiday'] = 300
+        payroll.payslip_snapshot = json.dumps(snapshot)
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 0
+        assert row['calculation_warnings']
+
+
+def test_snapshot_comparison_uses_basic_after_attendance_deduction(payroll_staff):
+    with app.app_context():
+        day = free_weekday(date(2026, 10, 5), set())
+        db.session.add(attended(payroll_staff, day, 12))
+        snapshot = json.loads(saved_earnings(645))
+        snapshot.update(attendance_deduction=322.5, rest_day_pay=0,
+                        special_holiday=0, regular_holiday=0)
+        db.session.add(Payroll(
+            employee_id=payroll_staff, cutoff_start=day,
+            cutoff_end=day + timedelta(days=6), is_paid=True,
+            payslip_snapshot=json.dumps(snapshot),
+        ))
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 322.5
+        assert not row['calculation_warnings']
+
+
+@pytest.mark.parametrize('snapshot', [None, saved_earnings(500)])
+def test_finalized_payroll_with_attendance_warns_when_unverified_or_lower(payroll_staff, snapshot):
+    with app.app_context():
+        day = free_weekday(date(2026, 10, 5), set())
+        db.session.add(attended(payroll_staff, day))
+        db.session.add(Payroll(
+            employee_id=payroll_staff, cutoff_start=day,
+            cutoff_end=day + timedelta(days=6), is_paid=True,
+            payslip_snapshot=snapshot,
+        ))
+        db.session.commit()
+        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
+        assert row['basic_pay'] == 645
+        assert row['calculation_warnings']
+
+
+def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypatch):
+    year = datetime.now().year
+    with app.app_context():
+        admin = Employee(first_name='Receipt', last_name='Admin', role='admin')
+        other = Employee(first_name='Receipt', last_name='Other', role='staff')
+        db.session.add_all([admin, other])
+        db.session.add(Attendance(
+            employee_id=payroll_staff, date=date(year, 1, 5),
+            clock_in=datetime(year, 1, 5, 8), clock_out=datetime(year, 1, 5, 17),
+            status='Present', company='Trece-Uno',
+        ))
+        db.session.commit()
+        admin_id, other_id = admin.id, other.id
+    client = app.test_client()
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['_fresh'] = True
+            session['hr_document_csrf'] = 'receipt-token'
+        response = client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': year,
+        })
+        assert response.status_code == 302
+        with app.app_context():
+            document = HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').one()
+            doc_id = document.id
+            assert 'PHP 53.75' in document.body
+            assert 'not proof of payment' in document.body
+        monkeypatch.setitem(app.view_functions['hr_documents'].__globals__,
+                            'email_hr_document_to_company', lambda document: None)
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        assert client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': year,
+        }).status_code == 403
+        assert client.get(f'/hr-documents/{doc_id}/download').status_code == 404
+        with client.session_transaction() as session:
+            session['_user_id'] = str(other_id)
+        assert client.get(f'/hr-documents/{doc_id}/download').status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post('/hr-documents', data={'action': 'issue', 'document_id': doc_id}).status_code == 302
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        response = client.get(f'/hr-documents/{doc_id}/download')
+        assert response.status_code == 200
+        text = ''.join(page.extract_text() or '' for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'PHP 53.75' in text
+        assert 'Authorized Employer Signature' in text
+    finally:
+        with app.app_context():
+            HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').delete()
+            PayslipVerification.query.filter_by(employee_id=payroll_staff).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.delete(db.session.get(Employee, other_id))
+            db.session.commit()
+
+
+def test_receipt_creation_rejects_incomplete_calculation(payroll_staff):
+    year = datetime.now().year
+    with app.app_context():
+        admin = Employee(first_name='Incomplete', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add(Payroll(
+            employee_id=payroll_staff, cutoff_start=date(year, 1, 3),
+            cutoff_end=date(year, 1, 9), is_paid=True, gross_income=500,
+        ))
+        db.session.commit()
+        admin_id = admin.id
+    client = app.test_client()
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['_fresh'] = True
+            session['hr_document_csrf'] = 'receipt-token'
+        response = client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': year,
+        }, follow_redirects=True)
+        assert b'Receipt not created' in response.data
+        with app.app_context():
+            assert HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').count() == 0
+    finally:
+        with app.app_context():
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
 
 
 def test_payroll_fallback_uses_saved_basic_only_not_gross_or_drafts(payroll_staff):

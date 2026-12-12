@@ -50,6 +50,9 @@
         {% else %}
         <p>Attendance reduction was not itemized in this historical payroll; saved totals are unchanged.</p>
         {% endif %}
+        {% if payslip.allowance_split %}
+        <p>Within category limits: ₱{{ payslip.rice_allowance_exempt|currency }}; above category limits: ₱{{ payslip.rice_allowance_taxable|currency }}. Annual other-benefits exemption is not calculated.</p>
+        {% endif %}
         <table class="table">
             <tr>
                 <th>Earnings</th>
@@ -59,7 +62,15 @@
                 <td>
                     <p>Worked Days: {{ payslip.actual_worked_days }} ({{ "%.2f"|format(payslip.basic_hours) }} regular hours)</p>
                     <p>Basic Pay: ₱{{ payslip.basic_pay|currency }}</p>
+                    {% if payslip.allowance_split %}
+                    {% for label, amount in [('Rice Subsidy', payslip.allowance_split.categories.rice), ('Laundry Allowance', payslip.allowance_split.categories.laundry), ('Uniform Allowance', payslip.allowance_split.categories.uniform)] %}
+                    {% if amount %}<p>{{ label }}: ₱{{ amount|currency }}</p>{% endif %}
+                    {% endfor %}
+                    {% set other = payslip.rice_allowance - payslip.allowance_split.categories.rice - payslip.allowance_split.categories.laundry - payslip.allowance_split.categories.uniform %}
+                    {% if other > 0.004 %}<p>Other De Minimis: ₱{{ other|currency }}</p>{% endif %}
+                    {% else %}
                     <p>De Minimis: ₱{{ payslip.rice_allowance|currency }}</p>
+                    {% endif %}
                     <p>Rest Day Pay: ₱{{ payslip.rest_day_pay|currency }}</p>
                     <p>Special Holiday Pay: ₱{{ payslip.special_holiday|currency }}</p>
                     <p>Regular Holiday Pay: ₱{{ payslip.regular_holiday|currency }}</p>

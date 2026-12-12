@@ -233,6 +233,9 @@
     {% else %}
     <p>Attendance reduction was not itemized in this historical payroll; saved totals are unchanged.</p>
     {% endif %}
+    {% if payslip.allowance_split %}
+    <p>Within category limits: ₱{{ "%.2f"|format(payslip.rice_allowance_exempt) }}; above category limits: ₱{{ "%.2f"|format(payslip.rice_allowance_taxable) }}. Annual other-benefits exemption is not calculated.</p>
+    {% endif %}
     {% if can_manage_payroll %}
     <form method="POST" action="{{ url_for('payroll', employee_id=emp.id) }}">
         <input type="hidden" name="cutoff_start" value="{{ cutoff_start }}">
@@ -261,16 +264,28 @@
         </tr>
         <tr>
             <td>
+                {% if payslip.allowance_split %}
+                Rice Subsidy
+                {% else %}
                 Rice De Minimis
                 <small>(Exempt ₱{{ "%.2f"|format(payslip.rice_allowance_exempt) }};
                     taxable ₱{{ "%.2f"|format(payslip.rice_allowance_taxable) }})</small>
+                {% endif %}
             </td>
-            <td>₱{{ "%.2f"|format(payslip.rice_allowance_per_day) }} × {{ payslip.rice_allowance_days }} days</td>
-            <td>₱{{ "%.2f"|format(payslip.rice_allowance) }}</td>
+            <td>{% if payslip.allowance_split %}{{ payslip.rice_allowance_days }} days{% else %}₱{{ "%.2f"|format(payslip.rice_allowance_per_day) }} × {{ payslip.rice_allowance_days }} days{% endif %}</td>
+            <td>₱{{ "%.2f"|format(payslip.allowance_split.categories.rice if payslip.allowance_split else payslip.rice_allowance) }}</td>
             <td>SSS</td>
             <td></td>
             <td>₱{{ "%.2f"|format(payslip.sss) }}</td>
         </tr>
+        {% if payslip.allowance_split %}
+        <tr><td>Laundry Allowance</td><td></td><td>₱{{ "%.2f"|format(payslip.allowance_split.categories.laundry) }}</td><td></td><td></td><td></td></tr>
+        <tr><td>Uniform Allowance</td><td></td><td>₱{{ "%.2f"|format(payslip.allowance_split.categories.uniform) }}</td><td></td><td></td><td></td></tr>
+        {% set other = payslip.rice_allowance - payslip.allowance_split.categories.rice - payslip.allowance_split.categories.laundry - payslip.allowance_split.categories.uniform %}
+        {% if other > 0.004 %}
+        <tr><td>Other De Minimis</td><td></td><td>₱{{ "%.2f"|format(other) }}</td><td></td><td></td><td></td></tr>
+        {% endif %}
+        {% endif %}
         <tr>
             <td>Other Earnings / Adjustment</td>
             <td></td>

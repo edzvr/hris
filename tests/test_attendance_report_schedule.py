@@ -50,6 +50,7 @@ def test_attendance_cards_keep_each_employees_records_separate():
                 first_name="Alice", last_name="Staff", company="Auto Expert"
             ),
             ot_date=date(2026, 10, 19),
+            created_at=datetime(2026, 10, 18, 18, 30),
             start_time=time(17, 1),
             end_time=time(19, 0),
             reason="Delivery",
@@ -76,6 +77,8 @@ def test_attendance_cards_keep_each_employees_records_separate():
     assert "Requested OT Hours" in html
     assert html.count("1 hr 59 min") == 2
     assert "Requested Hours" in staff_html and "1 hr 59 min" in staff_html
+    assert "Recorded / Submitted (PHT)" in html and "Recorded / Submitted (PHT)" in staff_html
+    assert "2026-10-19 02:30 AM" in html and "2026-10-19 02:30 AM" in staff_html
     assert "not necessarily payable OT" in html
     assert len(parser.cards) == 2
     assert "Alice Staff" in parser.cards[0] and "Bob Staff" not in parser.cards[0]

@@ -53,6 +53,24 @@
 
   {% if is_admin %}
   <section class="panel">
+    <h2>13th-Month Pay Receipt</h2>
+    <p>Create a draft using the current computed amount. Review it before issuing; sign only after payment is received. Incomplete calculations cannot be used.</p>
+    <form method="POST" class="grid">
+      <input type="hidden" name="action" value="create_thirteenth_receipt">
+      <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
+      <label>Staff
+        <select name="employee_id" required>
+          <option value="">Select staff</option>
+          {% for employee in employees if 'staff' in (employee.role or '')|lower %}
+          <option value="{{ employee.id }}">{{ employee.full_name() }} - {{ employee.company or 'N/A' }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Calendar year <input type="number" name="year" min="2000" max="{{ receipt_year }}" value="{{ receipt_year }}" required></label>
+      <button class="btn" type="submit">Create Receipt Draft</button>
+    </form>
+  </section>
+  <section class="panel">
     <h2>Create HR Document</h2>
     <form method="POST" enctype="multipart/form-data">
       <div class="grid">
@@ -64,7 +82,7 @@
         </label>
         <label>Document Type
           <select name="document_type" required>
-            {% for key, label in document_types.items() %}<option value="{{ key }}">{{ key }} - {{ label }}</option>{% endfor %}
+            {% for key, label in document_types.items() if key != '13th Month Receipt' %}<option value="{{ key }}">{{ key }} - {{ label }}</option>{% endfor %}
           </select>
         </label>
         <label>Subject

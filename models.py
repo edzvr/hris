@@ -157,6 +157,7 @@ class Employee(db.Model, UserMixin):
     rice_allowance_per_day = db.Column(db.Float, default=95.0)
     rice_allowance_is_de_minimis = db.Column(db.Boolean, nullable=False, default=True)
     rice_allowance_ceiling = db.Column(db.Float, default=2500.0)
+    de_minimis_split_start = db.Column(db.Date, nullable=True)
     laundry_allowance = db.Column(db.Float, default=0.0)
     medical_allowance = db.Column(db.Float, default=0.0)
     uniform_allowance = db.Column(db.Float, default=0.0)

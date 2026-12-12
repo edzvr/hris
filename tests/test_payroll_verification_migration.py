@@ -33,3 +33,23 @@ def test_superseded_verification_migration_is_idempotent_and_preserves_records()
             'SELECT document_id, superseded_at FROM payslip_verifications WHERE id = 1'
         ).one()
         assert tuple(row) == ('PAY-OLD', None)
+
+
+def test_allowance_split_migration_is_idempotent_and_defaults_off():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f1b2c3d4e5f6_add_de_minimis_split_start.py'
+    )
+    spec = importlib.util.spec_from_file_location('allowance_split_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('INSERT INTO employees (id) VALUES (1)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            'SELECT de_minimis_split_start FROM employees WHERE id = 1'
+        ).scalar_one() is None

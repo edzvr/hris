@@ -1214,6 +1214,7 @@ def ensure_employee_hr_columns():
         "manual_monthly_philhealth": "FLOAT NOT NULL DEFAULT 0",
         "manual_monthly_pagibig": "FLOAT NOT NULL DEFAULT 0",
         "manual_contribution_cutoff_start": "DATE",
+        "de_minimis_split_start": "DATE",
         "gender": "VARCHAR(20)",
         "civil_status": "VARCHAR(30)",
         "immediate_supervisor": "VARCHAR(120)",
@@ -7544,14 +7545,8 @@ def build_company_payroll_summary(company, cutoff_start, cutoff_end, include_adm
         )
         worked_days_count = payroll_worked_days_count(emp, attendance)
         weeks_in_month = payroll_cutoffs_in_month(cutoff_start)
-        rice_days, rice_monthly_used = rice_allowance_month_context(
-            emp, cutoff_start, worked_days_count
-        )
-        rice_exempt, rice_taxable = de_minimis_allowance_breakdown(
-            emp,
-            rice_days,
-            weeks_in_month,
-            rice_monthly_used=rice_monthly_used,
+        rice_exempt, rice_taxable, allowance_split = payroll_allowance_breakdown(
+            emp, cutoff_start, cutoff_end, attendance
         )
         gross_income = basic_pay + float(emp.allowance or 0) + float(emp.incentives or 0) + rice_taxable + overtime_pay
         contribution_salary = basic_pay + rice_taxable
@@ -7606,9 +7601,11 @@ def build_company_payroll_summary(company, cutoff_start, cutoff_end, include_adm
             'total_deductions': total_deductions,
             'net_pay': gross_income + rice_exempt - total_deductions,
             'payroll_record': payroll_record,
+            'allowance_split': allowance_split,
         })
         snapshot_record = payroll_record or Payroll(employee_id=emp.id)
         if payroll_record and payroll_record.is_paid:
+            rows[-1]['allowance_split'] = build_payslip_breakdown(emp, payroll_record).get('allowance_split')
             for field in (
                 'gross_income', 'total_deductions', 'net_pay', 'sss', 'philhealth',
                 'pagibig', 'withholding_tax', 'liability_deduction',
@@ -7715,7 +7712,7 @@ def record_daily_rate_change(employee, old_rate, new_rate, effective_date=None):
 
 
 def thirteenth_month_saved_basic(record):
-    """Return (basic_pay, error) from a finalized payslip snapshot; never gross or net pay."""
+    """Return verified earned basic pay from a finalized payslip snapshot."""
     try:
         snapshot = json.loads(record.payslip_snapshot or 'null')
     except (ValueError, TypeError):
@@ -7730,7 +7727,32 @@ def thirteenth_month_saved_basic(record):
         or saved_basic < 0
     ):
         return None, 'Saved basic pay is missing or invalid.'
-    return float(saved_basic), None
+    deduction = snapshot.get('attendance_deduction')
+    if (
+        isinstance(deduction, bool)
+        or not isinstance(deduction, (int, float))
+        or not isfinite(deduction)
+        or deduction < 0
+    ):
+        return None, 'Attendance deduction is missing or invalid.'
+    if deduction:
+        # A combined deduction cannot be allocated safely if non-basic pay was present.
+        for key in ('rest_day_pay', 'special_holiday', 'regular_holiday'):
+            value = snapshot.get(key)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not isfinite(value) or value != 0):
+                return None, 'Attendance deduction cannot be allocated to basic pay.'
+        if deduction > saved_basic:
+            return None, 'Attendance deduction exceeds basic pay.'
+    return float(saved_basic - deduction), None
+
+
+def thirteenth_month_regular_hours(attendance):
+    """Count regular hours only; post-shift work cannot offset lateness."""
+    if not attendance.clock_in or not attendance.clock_out:
+        return 0.0
+    end = datetime.combine(attendance.date, time(17))
+    return biometric_work_hours(attendance.clock_in, min(attendance.clock_out, end))
 
 
 def build_thirteenth_month_rows(year, employee_id=None):
@@ -7752,18 +7774,28 @@ def build_thirteenth_month_rows(year, employee_id=None):
             Attendance.employee_id == employee.id,
             Attendance.date >= year_start,
             Attendance.date <= year_end,
+            Attendance.clock_in != None,
             Attendance.clock_out != None,
         ).order_by(Attendance.date).all()
         history = daily_rate_history_rows(employee.id)
+        duplicate_dates = {
+            day for (day,) in db.session.query(Attendance.date).filter(
+                Attendance.employee_id == employee.id,
+                Attendance.date >= year_start,
+                Attendance.date <= year_end,
+            ).group_by(Attendance.date).having(db.func.count(Attendance.id) > 1).all()
+        }
         basic_pay = full_day_pay = hours_short = holiday_excluded = 0.0
         days_paid = short_days = holiday_days = 0
         rate_lines = {}
         attendance_basic_by_date = {}
         for record in attendance_records:
+            if record.date in duplicate_dates:
+                continue
             attendance_basic_by_date.setdefault(record.date, 0.0)
             daily_rate = daily_rate_on(employee, record.date, history)
             day_pay = regular_day_pay(record, daily_rate)
-            hours = regular_attendance_hours(record)
+            hours = thirteenth_month_regular_hours(record)
             if day_pay <= 0 or hours <= 0:
                 continue
             base_pay = daily_rate * hours / 8.0
@@ -7797,6 +7829,21 @@ def build_thirteenth_month_rows(year, employee_id=None):
         ).all()
         source = 'attendance'
         calculation_warnings = []
+        incomplete_dates = Attendance.query.filter(
+            Attendance.employee_id == employee.id,
+            Attendance.date >= year_start,
+            Attendance.date <= year_end,
+            db.or_(Attendance.clock_in.is_(None), Attendance.clock_out.is_(None)),
+            db.func.lower(db.func.coalesce(Attendance.status, '')) != 'absent',
+        ).order_by(Attendance.date).all()
+        if incomplete_dates:
+            dates = ', '.join(record.date.isoformat() for record in incomplete_dates)
+            calculation_warnings.append(f'Incomplete attendance punches require review: {dates}.')
+        if duplicate_dates:
+            calculation_warnings.append(
+                'Duplicate attendance records require review: '
+                + ', '.join(day.isoformat() for day in sorted(duplicate_dates)) + '.'
+            )
         attendance_basic = basic_pay
         payroll_basic = 0.0
         payroll_periods = 0
@@ -7809,16 +7856,22 @@ def build_thirteenth_month_rows(year, employee_id=None):
             ]
             saved_basic, snapshot_error = thirteenth_month_saved_basic(record)
             if covered_dates:
-                # Attendance is the basis; a finalized payslip with more basic pay means punches are missing.
+                # Compare earned basic pay after any safely attributable attendance reduction.
                 crosses_year = record.cutoff_start < year_start or record.cutoff_end > year_end
-                if record.is_paid and saved_basic is not None and not crosses_year:
-                    attendance_period_basic = sum(attendance_basic_by_date[day] for day in covered_dates)
-                    if saved_basic - attendance_period_basic > 1.0:
+                if record.is_paid:
+                    if snapshot_error:
                         calculation_warnings.append(
-                            f'{period}: completed attendance shows PHP {attendance_period_basic:,.2f} basic pay '
-                            f'but the finalized payslip shows PHP {saved_basic:,.2f}. '
-                            'Missing Clock In/Out may be understating 13th-month pay; review attendance.'
+                            f'{period}: finalized basic pay is unverified: {snapshot_error} '
+                            'Review the saved payroll breakdown.'
                         )
+                    elif not crosses_year:
+                        attendance_period_basic = sum(attendance_basic_by_date[day] for day in covered_dates)
+                        if abs(saved_basic - attendance_period_basic) > 1.0:
+                            calculation_warnings.append(
+                                f'{period}: completed attendance shows PHP {attendance_period_basic:,.2f} basic pay '
+                                f'but the finalized payslip shows PHP {saved_basic:,.2f}. '
+                                'Review attendance, rates, and the saved payroll breakdown.'
+                            )
                 continue
             if not record.is_paid:
                 if float(record.gross_income or 0) > 0:
@@ -8015,7 +8068,7 @@ def payroll_summary_pdf(company, cutoff_start, cutoff_end, rows, employee_id):
     if employee_deductions_paused(company, 'staff', cutoff_start):
         pdf.drawString(30, 532, 'Staff employee deductions paused; statutory remittance dues still apply.')
     else:
-        pdf.drawString(30, 532, 'Gross includes non-taxable de minimis.')
+        pdf.drawString(30, 532, 'Gross includes de minimis benefits.')
     pdf.drawString(550, 544, 'Address: Trece Martires Cavite, Philippines')
     pdf.drawString(550, 532, 'Prepared by: Admin')
     headers = ['Employee', 'Days', 'Gross', 'SSS', 'PhilHealth', 'Pag-IBIG', 'Tax', 'Loan', 'Other Ded.', 'Deductions', 'Net Pay', 'Status']
@@ -8100,6 +8153,28 @@ def payroll_summary_pdf(company, cutoff_start, cutoff_end, rows, employee_id):
                 pdf.drawString(x, y - index * 10, line)
         pdf.drawRightString(760, y, f"PHP {row.get('loan_remaining', 0):,.2f}")
         y -= height + 6
+    split_rows = [row for row in rows if row.get('allowance_split')]
+    if split_rows:
+        pdf.showPage()
+        y = 560
+        pdf.setFont('Helvetica-Bold', 12)
+        pdf.drawString(30, y, 'ALLOWANCE BREAKDOWN')
+        y -= 25
+        for row in split_rows:
+            if y < 70:
+                pdf.showPage()
+                y = 560
+            pdf.setFont('Helvetica-Bold', 9)
+            pdf.drawString(30, y, row['employee'].full_name())
+            y -= 15
+            pdf.setFont('Helvetica', 9)
+            for label, key in [('Rice Subsidy', 'rice'), ('Laundry Allowance', 'laundry'), ('Uniform Allowance', 'uniform')]:
+                amount = row['allowance_split']['categories'][key]
+                if amount:
+                    pdf.drawString(45, y, label)
+                    pdf.drawRightString(250, y, f'PHP {amount:,.2f}')
+                    y -= 13
+            y -= 8
     verification = build_document_verification(
         'payroll_summary',
         employee_id,
@@ -8213,6 +8288,7 @@ HR_DOCUMENT_TYPES = {
     'Loan Deduction Agreement': 'Employee Loan Payroll Deduction Authorization',
     'COE': 'Certificate of Employment',
     'Policy Acknowledgment': 'Policy Acknowledgment',
+    '13th Month Receipt': '13th-Month Pay Acknowledgment Receipt',
 }
 
 
@@ -8396,6 +8472,11 @@ HR_DOCUMENT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
 
 def hr_document_signature_statement(document_type):
+    if document_type == '13th Month Receipt':
+        return (
+            'I confirm I received the 13th-month payment amount and for the year stated '
+            'in this document. I will sign only after receiving the payment.'
+        )
     if document_type == 'Loan Deduction Agreement':
         return (
             'I voluntarily authorize the stated salary deduction for my approved employee loan: '
@@ -8827,6 +8908,50 @@ def hr_documents():
     csrf_token = session.setdefault('hr_document_csrf', secrets.token_urlsafe(32))
     if request.method == 'POST':
         action = request.form.get('action')
+        if action == 'create_thirteenth_receipt':
+            if not is_admin:
+                return 'Access denied', 403
+            submitted = request.form.get('csrf_token', '')
+            if not secrets.compare_digest(csrf_token.encode(), submitted.encode()):
+                abort(400)
+            employee = Employee.query.filter(
+                Employee.id == request.form.get('employee_id', type=int),
+                Employee.is_archived.is_(False),
+                Employee.registration_pending.is_(False),
+                Employee.role.ilike('%staff%'),
+            ).first_or_404()
+            year = request.form.get('year', type=int)
+            if year is None or year < 2000 or year > datetime.now(ZoneInfo('Asia/Manila')).year:
+                abort(400, 'Select a valid calendar year.')
+            row = build_thirteenth_month_rows(year, employee.id)[0]
+            if row['calculation_warnings'] or row['thirteenth_month'] <= 0:
+                flash('Receipt not created: review the 13th-month calculation and its warnings first.', 'danger')
+                return redirect(url_for('hr_documents'))
+            amount = row['thirteenth_month']
+            document = HRDocument(
+                employee_id=employee.id,
+                document_type='13th Month Receipt',
+                subject=f'{year} 13th-Month Pay Acknowledgment Receipt',
+                body=(
+                    f'Employee: {employee.full_name()}\n'
+                    f'Calendar year: {year}\n'
+                    f'Computed 13th-month amount: PHP {amount:,.2f}\n'
+                    'Payment date: ____________________\n\n'
+                    'I acknowledge receiving the amount stated above as my 13th-month '
+                    'payment for the stated year. Sign only after the amount has actually '
+                    'been received. This unsigned form is not proof of payment.\n\n'
+                    'The computed amount is based on available records and must be reviewed '
+                    'before payment. It is not a waiver of any remaining entitlement.'
+                ),
+                related_reference=f'13th month {year}',
+                status='Draft',
+                created_by=current_user.id,
+                signature_required=True,
+            )
+            db.session.add(document)
+            db.session.commit()
+            flash('Receipt draft created. Review the amount before issuing and signing.', 'success')
+            return redirect(url_for('hr_documents'))
         if action == 'email_company_pdf':
             if not is_admin:
                 return 'Access denied', 403
@@ -9242,7 +9367,7 @@ def hr_documents():
             is_archived=False, registration_pending=False,
         ).first_or_404()
         document_type = request.form.get('document_type') or 'Memo'
-        if document_type not in HR_DOCUMENT_TYPES:
+        if document_type not in HR_DOCUMENT_TYPES or document_type == '13th Month Receipt':
             abort(400)
         attachment = request.files.get('attachment')
         attachment_bytes = None
@@ -9373,6 +9498,7 @@ def hr_documents():
             document.id: hr_document_signature_statement(document.document_type)
             for document in documents
         },
+        receipt_year=datetime.now(ZoneInfo('Asia/Manila')).year,
     )
 
 
@@ -11288,6 +11414,110 @@ def de_minimis_allowance_breakdown(
     return exempt, taxable
 
 
+class AllowanceSplitError(Exception):
+    pass
+
+
+@app.errorhandler(AllowanceSplitError)
+def allowance_split_error(error):
+    logger.error("Allowance split could not be calculated: %s", error)
+    return "Allowance history is incomplete or conflicting. Payroll was not changed.", 409
+
+
+def payroll_allowance_breakdown(employee, cutoff_start, cutoff_end, attendance_records):
+    worked_days = payroll_worked_days_count(employee, attendance_records)
+    cutoff_count = payroll_cutoffs_in_month(cutoff_start)
+    split_start = getattr(employee, 'de_minimis_split_start', None)
+    if not split_start or cutoff_start < split_start:
+        rice_days, rice_used = rice_allowance_month_context(employee, cutoff_start, worked_days)
+        exempt, taxable = de_minimis_allowance_breakdown(
+            employee, rice_days, cutoff_count, rice_monthly_used=rice_used,
+        )
+        return exempt, taxable, None
+
+    if any(float(getattr(employee, field, 0) or 0) for field in ('laundry_allowance', 'uniform_allowance')):
+        raise AllowanceSplitError('Separate laundry or uniform allowances would duplicate the split.')
+
+    used = {}
+    year_start = date(cutoff_start.year, 1, 1)
+    year_end = date(cutoff_end.year, 12, 31)
+    records = Payroll.query.filter(
+        Payroll.employee_id == employee.id,
+        Payroll.is_paid.is_(True),
+        Payroll.cutoff_start <= year_end,
+        Payroll.cutoff_end >= max(year_start, split_start.replace(day=1)),
+        Payroll.cutoff_start != cutoff_start,
+    ).all()
+    for record in records:
+        try:
+            snapshot = json.loads(record.payslip_snapshot or 'null')
+            if record.cutoff_start < split_start:
+                if (record.cutoff_start.year, record.cutoff_start.month) != (record.cutoff_end.year, record.cutoff_end.month):
+                    raise ValueError('Historical cutoff crosses calendar months')
+                month = record.cutoff_start.strftime('%Y-%m')
+                rice = Decimal(str(snapshot['rice_allowance_per_day'])) * Decimal(str(snapshot['rice_allowance_days']))
+                months = {month: {'rice': rice, 'laundry': 0, 'uniform': 0}}
+            else:
+                months = snapshot['allowance_split']['by_month']
+            for month, values in months.items():
+                month_used = used.setdefault(month, {})
+                for category in ('rice', 'laundry', 'uniform'):
+                    value = Decimal(str(values[category]))
+                    if not value.is_finite() or value < 0:
+                        raise ValueError('Invalid recorded allowance')
+                    month_used[category] = month_used.get(category, Decimal('0')) + value
+        except (TypeError, KeyError, ValueError, InvalidOperation) as exc:
+            raise AllowanceSplitError(
+                f'Missing or invalid finalized split for payroll {record.id}.'
+            ) from exc
+
+    ratios = {'rice': Decimal('0.70'), 'laundry': Decimal('0.11'), 'uniform': Decimal('0.19')}
+    monthly_limits = {'rice': Decimal('2500'), 'laundry': Decimal('400')}
+    per_day = Decimal(str(employee_rice_allowance_per_day(employee))).quantize(Decimal('0.01'))
+    daily = {
+        'rice': (per_day * ratios['rice']).quantize(Decimal('0.01')),
+        'laundry': (per_day * ratios['laundry']).quantize(Decimal('0.01')),
+    }
+    daily['uniform'] = per_day - daily['rice'] - daily['laundry']
+    categories = {key: Decimal('0') for key in ratios}
+    by_month = {}
+    exempt = Decimal('0')
+    taxable = Decimal('0')
+    for attendance in sorted(attendance_records, key=lambda row: row.date):
+        if attendance.date.weekday() == 6:
+            continue
+        month = attendance.date.strftime('%Y-%m')
+        month_used = used.setdefault(month, {})
+        month_split = by_month.setdefault(month, {key: Decimal('0') for key in ratios})
+        for category in ratios:
+            amount = daily[category]
+            if category == 'uniform':
+                total_used = sum(
+                    values.get('uniform', Decimal('0'))
+                    for key, values in used.items() if key.startswith(f'{attendance.date.year}-')
+                )
+                remaining = min(
+                    max(Decimal('8000') - total_used, Decimal('0')),
+                    max(Decimal('666.67') - month_used.get('uniform', Decimal('0')), Decimal('0')),
+                )
+            else:
+                remaining = max(monthly_limits[category] - month_used.get(category, Decimal('0')), Decimal('0'))
+            exempt += min(amount, remaining)
+            taxable += max(amount - remaining, Decimal('0'))
+            categories[category] += amount
+            month_split[category] += amount
+            month_used[category] = month_used.get(category, Decimal('0')) + amount
+    other_exempt, other_taxable = de_minimis_allowance_breakdown(employee, 0, cutoff_count)
+    split = {
+        'categories': {key: float(value) for key, value in categories.items()},
+        'by_month': {
+            month: {key: float(value) for key, value in values.items()}
+            for month, values in by_month.items()
+        },
+    }
+    return float(exempt) + other_exempt, float(taxable) + other_taxable, split
+
+
 def build_payslip_breakdown(emp, payroll_record, worked_days_count=0, overtime_pay=0.0):
     if payroll_record.payslip_snapshot:
         data = json.loads(payroll_record.payslip_snapshot)
@@ -11440,14 +11670,10 @@ def calculate_payslip_breakdown(emp, payroll_record, use_rate_history=False):
     night_differential = 0.0
     allowance = float(emp.allowance or 0)
     rice_allowance_per_day = employee_rice_allowance_per_day(emp)
-    rice_days, rice_monthly_used = rice_allowance_month_context(
-        emp, payroll_record.cutoff_start, worked_days_count
-    )
-    rice_exempt, rice_taxable = de_minimis_allowance_breakdown(
-        emp,
-        rice_days,
-        payroll_cutoffs_in_month(payroll_record.cutoff_start),
-        rice_monthly_used=rice_monthly_used,
+    rice_days = worked_days_count
+    rice_exempt, rice_taxable, allowance_split = payroll_allowance_breakdown(
+        emp, payroll_record.cutoff_start, payroll_record.cutoff_end + timedelta(days=1),
+        attendance_records,
     )
     incentives = float(emp.incentives or 0)
     regular_overtime = overtime_amounts["regular_overtime"]
@@ -11493,6 +11719,7 @@ def calculate_payslip_breakdown(emp, payroll_record, use_rate_history=False):
         "rice_allowance_days": rice_days,
         "rice_allowance_exempt": rice_exempt,
         "rice_allowance_taxable": rice_taxable,
+        "allowance_split": allowance_split,
         "incentives": incentives,
         "adjustment": adjustment,
         "payslip_adjustment": round(
@@ -11562,7 +11789,7 @@ def weekly_payslip_table_data(payslip):
         if attendance_deduction is not None
         else "Not itemized in saved payroll"
     )
-    return [
+    rows = [
         ["Earnings", "Days/Hrs", "Amount", "Deductions", "", "Amount"],
         ["Basic Pay", f'{payslip["actual_worked_days"]} / {payslip["basic_hours"]:.2f}', amount("basic_pay"), "Attendance Reduction (Late / Undertime)", f'{payslip["late_ut_hours"]:.2f} hrs', attendance_amount],
         ["De Minimis", "", amount("rice_allowance"), "SSS", "", amount("sss")],
@@ -11579,6 +11806,18 @@ def weekly_payslip_table_data(payslip):
         ["Remaining Loan", "", f'{payslip["loan_remaining_balance"]:,.2f}' if "loan_remaining_balance" in payslip else "Not recorded", "NET PAY", "", amount("net_pay")],
         ["Basic pay before attendance reduction", "", "", attendance_note, "", ""],
     ]
+    split = payslip.get('allowance_split')
+    if split:
+        categories = split['categories']
+        rows[2][:3] = ["Rice Subsidy", "", f"{categories['rice']:,.2f}"]
+        rows[3:3] = [
+            ["Laundry Allowance", "", f"{categories['laundry']:,.2f}", "", "", ""],
+            ["Uniform Allowance", "", f"{categories['uniform']:,.2f}", "", "", ""],
+        ]
+        other = payslip['rice_allowance'] - sum(categories.values())
+        if other > 0.004:
+            rows.insert(5, ["Other De Minimis", "", f"{other:,.2f}", "", "", ""])
+    return rows
 
 
 @app.route('/payroll/<int:employee_id>', methods=['GET', 'POST'])
@@ -11753,14 +11992,8 @@ def payroll(employee_id):
         if attendance_overtime_is_payable(attendance)
     )
     weeks_in_month = payroll_cutoffs_in_month(start_cutoff.date())
-    rice_days, rice_monthly_used = rice_allowance_month_context(
-        emp, start_cutoff.date(), worked_days_count
-    )
-    rice_exempt, rice_taxable = de_minimis_allowance_breakdown(
-        emp,
-        rice_days,
-        weeks_in_month,
-        rice_monthly_used=rice_monthly_used,
+    rice_exempt, rice_taxable, allowance_split = payroll_allowance_breakdown(
+        emp, cutoff_start, cutoff_end, paid_attendance,
     )
 
     cutoff_salary = sum(
@@ -11919,6 +12152,15 @@ def payroll(employee_id):
     table.drawOn(c, 20, table_y)
 
     signature_y = table_y - 20
+    if payslip.get('allowance_split'):
+        c.setFont("Helvetica", 7)
+        c.drawString(
+            20, table_y - 10,
+            f"Within category limits: PHP {payslip['rice_allowance_exempt']:,.2f}; "
+            f"above limits: PHP {payslip['rice_allowance_taxable']:,.2f}. "
+            "Annual other-benefits exemption not calculated.",
+        )
+        signature_y -= 12
     if payslip["attendance_issues"]:
         attendance_rows = [["Attendance Issue Dates", "Issue"]]
         attendance_rows.extend(
@@ -11941,7 +12183,7 @@ def payroll(employee_id):
             ('TOPPADDING', (0,0), (-1,-1), 3),
         ]))
         _, attendance_table_height = attendance_table.wrapOn(c, 400, 200)
-        attendance_table_y = table_y - attendance_table_height - 8
+        attendance_table_y = table_y - attendance_table_height - 8 - (12 if payslip.get('allowance_split') else 0)
         attendance_table.drawOn(c, 50, attendance_table_y)
         signature_y = attendance_table_y - 20
 
@@ -12072,11 +12314,8 @@ def calculate_payroll_snapshot(employee, record, cutoff_start, cutoff_end):
         for item in attendance if attendance_overtime_is_payable(item)
     )
     weeks = payroll_cutoffs_in_month(cutoff_start)
-    rice_days, rice_used = rice_allowance_month_context(
-        employee, cutoff_start, payroll_worked_days_count(employee, attendance)
-    )
-    rice_exempt, rice_taxable = de_minimis_allowance_breakdown(
-        employee, rice_days, weeks, rice_monthly_used=rice_used,
+    rice_exempt, rice_taxable, allowance_split = payroll_allowance_breakdown(
+        employee, cutoff_start, cutoff_end, attendance,
     )
     contribution_salary = basic_pay + rice_taxable
     contributions = cutoff_statutory_contributions(employee, cutoff_start, contribution_salary)
@@ -13230,6 +13469,41 @@ def admin_payroll_history():
     )
 
 
+@app.route('/payroll/<int:employee_id>/enable-allowance-split', methods=['POST'])
+@login_required
+def enable_allowance_split(employee_id):
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('allowance_split_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('allowance_split_csrf', '')):
+        abort(400)
+    employee = Employee.query.get_or_404(employee_id)
+    lock_attendance_employee(employee.id)
+    db.session.refresh(employee)
+    start = date(2026, 12, 12)
+    if employee.de_minimis_split_start:
+        flash('The allowance split is already enabled.', 'warning')
+    elif (
+        employee.is_archived or employee.registration_pending
+        or not str(employee.company or '').strip().lower().startswith('trece')
+        or float(employee.rice_allowance_per_day or 0) != 175.0
+        or float(employee.laundry_allowance or 0) != 0
+        or float(employee.uniform_allowance or 0) != 0
+    ):
+        flash('The split requires an active Trece employee with a PHP 175 daily amount and no separate laundry or uniform allowance.', 'danger')
+    elif Payroll.query.filter(
+        Payroll.employee_id == employee.id,
+        Payroll.cutoff_start >= start,
+        Payroll.is_paid.is_(True),
+    ).first():
+        flash('Finalized payroll exists after the start date. No settings were changed.', 'danger')
+    else:
+        employee.de_minimis_split_start = start
+        db.session.commit()
+        flash('Allowance split enabled from December 12, 2026. Existing finalized payroll was not changed.', 'success')
+    return redirect(url_for('payroll_dashboard', cutoff_start=request.form.get('cutoff_start')))
+
+
 @app.route('/payroll_dashboard', methods=['GET', 'POST'])
 @login_required
 def payroll_dashboard():
@@ -13448,14 +13722,8 @@ def payroll_dashboard():
             if attendance_overtime_is_payable(attendance)
         )
         weeks_in_month = payroll_cutoffs_in_month(cutoff_start)
-        rice_days, rice_monthly_used = rice_allowance_month_context(
-            emp, cutoff_start, worked_days_count
-        )
-        rice_exempt, rice_taxable = de_minimis_allowance_breakdown(
-            emp,
-            rice_days,
-            weeks_in_month,
-            rice_monthly_used=rice_monthly_used,
+        rice_exempt, rice_taxable, allowance_split = payroll_allowance_breakdown(
+            emp, cutoff_start, cutoff_end, paid_attendance,
         )
         gross_income = (
             basic_pay + attendance_deduction + float(emp.allowance or 0)
@@ -13576,6 +13844,7 @@ def payroll_dashboard():
             'allowance': float(emp.allowance or 0),
             'incentives': float(emp.incentives or 0),
             'rice_allowance': float(rice_taxable + rice_exempt),
+            'allowance_split': allowance_split,
             'approved_ot_pay': approved_ot_pay,
             'sss': sss, 'philhealth': philhealth, 'pagibig': pagibig,
             'sss_loan': sss_loan, 'pagibig_loan': pagibig_loan,
@@ -13605,6 +13874,7 @@ def payroll_dashboard():
                         'allowance': float(saved_breakdown['allowance'] or 0),
                         'incentives': float(saved_breakdown['incentives'] or 0),
                         'rice_allowance': float(saved_breakdown['rice_allowance'] or 0),
+                        'allowance_split': saved_breakdown.get('allowance_split'),
                         'approved_ot_pay': float(
                             saved_breakdown['gross_income']
                             - saved_breakdown['basic_pay']
@@ -13849,6 +14119,7 @@ def payroll_dashboard():
 
     return render_template("payroll_dashboard.html",
                            payroll_data=payroll_data,
+                           allowance_split_csrf=session.setdefault('allowance_split_csrf', secrets.token_urlsafe(32)),
                            accounting_totals=accounting_totals,
                            company_payroll_totals=company_payroll_totals,
                            payroll_current_month=month_start,

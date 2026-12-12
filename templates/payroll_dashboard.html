@@ -389,6 +389,7 @@
     </section>
 
     <form method="POST" action="{{ url_for('payroll_dashboard') }}">
+        <input type="hidden" name="allowance_split_csrf" value="{{ allowance_split_csrf }}">
         <input type="hidden" name="cutoff_start" value="{{ start_cutoff }}">
         <div class="bulk-toolbar">
             <label><input type="checkbox" id="select-all-employees"> Select all shown</label>
@@ -487,7 +488,15 @@
                             <div><dt>Basic pay · {{ p.worked_days }} days</dt><dd>₱{{ p.card_breakdown.basic_pay|currency }}</dd></div>
                             <div><dt>Allowance</dt><dd>₱{{ p.card_breakdown.allowance|currency }}</dd></div>
                             <div><dt>Incentives</dt><dd>₱{{ p.card_breakdown.incentives|currency }}</dd></div>
+                            {% if p.card_breakdown.allowance_split %}
+                            {% for label, amount in [('Rice Subsidy', p.card_breakdown.allowance_split.categories.rice), ('Laundry Allowance', p.card_breakdown.allowance_split.categories.laundry), ('Uniform Allowance', p.card_breakdown.allowance_split.categories.uniform)] %}
+                            {% if amount %}<div><dt>{{ label }}</dt><dd>₱{{ amount|currency }}</dd></div>{% endif %}
+                            {% endfor %}
+                            {% set other = p.card_breakdown.rice_allowance - p.card_breakdown.allowance_split.categories.rice - p.card_breakdown.allowance_split.categories.laundry - p.card_breakdown.allowance_split.categories.uniform %}
+                            {% if other > 0.004 %}<div><dt>Other De Minimis</dt><dd>₱{{ other|currency }}</dd></div>{% endif %}
+                            {% else %}
                             <div><dt>De Minimis</dt><dd>₱{{ p.card_breakdown.rice_allowance|currency }}</dd></div>
+                            {% endif %}
                             <div><dt>Approved OT</dt><dd>₱{{ p.card_breakdown.approved_ot_pay|currency }}</dd></div>
                         </dl></section>
                         <section><h3>Deductions</h3><dl>
@@ -526,6 +535,11 @@
                         </div>
                         <div class="quick-edit-actions">
                             <button type="submit" name="save_employee_id" value="{{ p.emp.id }}" formnovalidate>Save &amp; Review Preview</button>
+                            {% if not p.emp.de_minimis_split_start and p.emp.rice_allowance_per_day == 175 %}
+                            <button type="submit" formaction="{{ url_for('enable_allowance_split', employee_id=p.emp.id) }}" formmethod="POST" formnovalidate onclick="return confirm('Enable the split from December 12, 2026? Confirm no rice or laundry was paid earlier in December and no uniform allowance earlier in 2026.');">Enable Allowance Split</button>
+                            {% elif p.emp.de_minimis_split_start %}
+                            <small>Allowance split enabled from {{ p.emp.de_minimis_split_start }}. Draft limits use finalized payroll only.</small>
+                            {% endif %}
                             <a class="btn" href="{{ url_for('attendance', employee_id=p.emp.id, cutoff_start=start_cutoff.strftime('%Y-%m-%d')) }}#admin-attendance-edit">Edit Attendance</a>
                         </div>
                     </section>
