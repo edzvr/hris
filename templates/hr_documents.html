@@ -54,7 +54,7 @@
   {% if is_admin %}
   <section class="panel">
     <h2>13th-Month Pay Receipt</h2>
-    <p>Create a draft using the current computed amount, including any December advance. Issuing locks the approved minimum but does not record payment. Sign only after payment is received; incomplete calculations cannot be used.</p>
+    <p>Create a draft using the current computed amount. For 2026, completed attendance is included through December 15 or today, whichever is earlier; previously approved minimums are preserved. Review later earnings separately. Issuing locks the approved minimum but does not record payment. Sign only after payment is received; incomplete calculations cannot be used.</p>
     <form method="POST" class="grid">
       <input type="hidden" name="action" value="create_thirteenth_receipt">
       <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">

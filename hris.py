@@ -7760,13 +7760,10 @@ def thirteenth_month_as_of():
     return datetime.now(ZoneInfo('Asia/Manila')).date()
 
 
-def remaining_december_workdays(as_of, completed_dates):
-    if as_of.year != 2026 or as_of.month != 12:
-        return 0
-    return sum(
-        day.weekday() != 6 and day not in completed_dates
-        for day in (as_of + timedelta(days=offset) for offset in range(32 - as_of.day))
-    )
+def thirteenth_month_report_end(year):
+    if year == 2026:
+        return min(thirteenth_month_as_of(), date(2026, 12, 15))
+    return date(year, 12, 31)
 
 
 def thirteenth_month_review_fingerprint(row):
@@ -7775,11 +7772,12 @@ def thirteenth_month_review_fingerprint(row):
         row['employee'].id, row['basic_pay'], row['thirteenth_month'],
         row['offered_amount'], row['projected_days'], row['projected_rate'],
         commitment.id if commitment else None, row['calculation_warnings'],
+        row['period_end'].isoformat(),
     ]
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
 
 
-def build_thirteenth_month_rows(year, employee_id=None):
+def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
     """DOLE PD 851: total basic salary earned in the year / 12.
 
     Basic salary uses the daily rate in effect on each worked date, prorated for
@@ -7790,9 +7788,9 @@ def build_thirteenth_month_rows(year, employee_id=None):
         query = query.filter(Employee.id == employee_id)
     employees = query.order_by(Employee.last_name, Employee.first_name).all()
     year_start = date(year, 1, 1)
-    year_end = date(year, 12, 31)
+    year_end = through_date or date(year, 12, 31)
+    exclude_sundays = year == 2026 and through_date is not None
     rows = []
-    today = thirteenth_month_as_of()
     commitments = {
         item.employee_id: item
         for item in ThirteenthMonthCommitment.query.filter_by(year=year).all()
@@ -7819,7 +7817,7 @@ def build_thirteenth_month_rows(year, employee_id=None):
         rate_lines = {}
         attendance_basic_by_date = {}
         for record in attendance_records:
-            if record.date in duplicate_dates:
+            if (exclude_sundays and record.date.weekday() == 6) or record.date in duplicate_dates:
                 continue
             attendance_basic_by_date.setdefault(record.date, 0.0)
             daily_rate = daily_rate_on(employee, record.date, history)
@@ -7865,6 +7863,9 @@ def build_thirteenth_month_rows(year, employee_id=None):
             db.or_(Attendance.clock_in.is_(None), Attendance.clock_out.is_(None)),
             db.func.lower(db.func.coalesce(Attendance.status, '')) != 'absent',
         ).order_by(Attendance.date).all()
+        if exclude_sundays:
+            incomplete_dates = [record for record in incomplete_dates if record.date.weekday() != 6]
+            duplicate_dates = {day for day in duplicate_dates if day.weekday() != 6}
         if incomplete_dates:
             dates = ', '.join(record.date.isoformat() for record in incomplete_dates)
             calculation_warnings.append(f'Incomplete attendance punches require review: {dates}.')
@@ -7873,10 +7874,18 @@ def build_thirteenth_month_rows(year, employee_id=None):
                 'Duplicate attendance records require review: '
                 + ', '.join(day.isoformat() for day in sorted(duplicate_dates)) + '.'
             )
+        sunday_dates = sorted({
+            record.date for record in attendance_records
+            if exclude_sundays and record.date.weekday() == 6
+        })
+        if sunday_dates:
+            calculation_warnings.append(
+                'Sunday attendance is excluded from this calculation; review paid basic salary and policy: '
+                + ', '.join(day.isoformat() for day in sunday_dates) + '.'
+            )
         attendance_basic = basic_pay
         payroll_basic = 0.0
         payroll_periods = 0
-        payroll_fallback_dates = set()
         counted_starts = list(attendance_basic_by_date)
         for record in sorted(payroll_records, key=lambda item: item.cutoff_start):
             period = f'Cutoff {record.cutoff_start} to {record.cutoff_end}'
@@ -7887,14 +7896,14 @@ def build_thirteenth_month_rows(year, employee_id=None):
             saved_basic, snapshot_error = thirteenth_month_saved_basic(record)
             if covered_dates:
                 # Compare earned basic pay after any safely attributable attendance reduction.
-                crosses_year = record.cutoff_start < year_start or record.cutoff_end > year_end
+                crosses_period = record.cutoff_start < year_start or record.cutoff_end > year_end
                 if record.is_paid:
                     if snapshot_error:
                         calculation_warnings.append(
                             f'{period}: finalized basic pay is unverified: {snapshot_error} '
                             'Review the saved payroll breakdown.'
                         )
-                    elif not crosses_year:
+                    elif not crosses_period:
                         attendance_period_basic = sum(attendance_basic_by_date[day] for day in covered_dates)
                         if abs(saved_basic - attendance_period_basic) > 1.0:
                             calculation_warnings.append(
@@ -7912,11 +7921,13 @@ def build_thirteenth_month_rows(year, employee_id=None):
                 continue
             error = snapshot_error
             if record.cutoff_start < year_start or record.cutoff_end > year_end:
-                error = 'Cutoff crosses calendar years; restore attendance to allocate basic pay.'
+                error = 'Cutoff crosses the reporting period; restore attendance to allocate basic pay.'
+            elif through_date and year == 2026 and record.cutoff_end >= date(2026, 12, 1):
+                error = 'December requires complete attendance for this report.'
             if error:
                 calculation_warnings.append(
                     f'{period}: no completed attendance and basic pay is unverified, so it is excluded. '
-                    'Restore completed attendance or the historical basic-pay breakdown.'
+                    f'{error}'
                 )
                 logger.warning(
                     '13th-month basis excluded payroll #%s for employee #%s: %s',
@@ -7926,10 +7937,6 @@ def build_thirteenth_month_rows(year, employee_id=None):
             payroll_basic += saved_basic
             payroll_periods += 1
             counted_starts.append(record.cutoff_start)
-            payroll_fallback_dates.update(
-                record.cutoff_start + timedelta(days=offset)
-                for offset in range((record.cutoff_end - record.cutoff_start).days + 1)
-            )
         basic_pay = attendance_basic + payroll_basic
         coverage_start = min(counted_starts) if counted_starts else None
         if payroll_periods:
@@ -7942,21 +7949,9 @@ def build_thirteenth_month_rows(year, employee_id=None):
         offered_amount = earned_thirteenth
         if commitment:
             offered_amount = max(earned_thirteenth, float(commitment.guaranteed_amount))
-        elif (year == 2026 and today.year == year and today.month == 12
-              and coverage_start and not employee.is_archived and not employee.registration_pending):
-            completed_dates = {record.date for record in attendance_records} | payroll_fallback_dates
-            projected_days = remaining_december_workdays(today, completed_dates)
-            if projected_days:
-                projected_rate = float(daily_rate_on(employee, today, history) or 0)
-                if not isfinite(projected_rate) or projected_rate <= 0:
-                    calculation_warnings.append('December projection requires a valid daily rate.')
-                    projection_error = True
-                    projected_days = 0
-                    projected_rate = 0.0
-                else:
-                    offered_amount = round((basic_pay + projected_days * projected_rate) / 12, 2)
         rows.append({
             'employee': employee,
+            'period_end': year_end,
             'basic_pay': round(basic_pay, 2),
             'thirteenth_month': earned_thirteenth,
             'offered_amount': offered_amount,
@@ -8019,12 +8014,13 @@ def thirteenth_month_pdf(year, rows, verification):
     pdf.setFont('Helvetica-Bold', 15)
     pdf.drawString(50, 770, '13TH-MONTH PAY REPORT')
     pdf.setFont('Helvetica', 10)
-    pdf.drawString(50, 750, f'Calendar Year: {year}')
-    pdf.drawString(50, 735, 'Basis: prorated basic salary earned during the calendar year divided by 12')
+    period_end = thirteenth_month_report_end(year)
+    pdf.drawString(50, 750, f'Period: January 1 to {period_end:%B %d, %Y}')
+    pdf.drawString(50, 735, 'Basis: recorded basic salary earned in the period divided by 12')
     pdf.drawString(50, 720, 'Unpaid absences, late time, half-day, undertime, and HWOP reduce the basis only')
     pdf.drawString(50, 705, 'when they reduce earned basic pay; they are not deducted again from 13th-month pay')
     pdf.drawString(50, 690, 'Excluded from basis: overtime, allowances, incentives, statutory deductions, and loans')
-    pdf.drawString(50, 675, 'Proposed amounts may include a December advance; approval locks a minimum, not payment.')
+    pdf.drawString(50, 675, 'Later earnings and any higher full-year entitlement must be reviewed separately.')
 
     y = 650
     pdf.setFont('Helvetica-Bold', 9)
@@ -8094,11 +8090,12 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
         pdf.drawRightString(762, 580, 'APPROVED' if approved else 'PREVIEW - NOT FOR SIGNATURE')
         pdf.setFont('Helvetica', 9)
         pdf.drawString(30, 562, f'Company: {company}')
-        pdf.drawString(30, 548, f'Period: January 1 - December 31, {year}')
+        period_end = thirteenth_month_report_end(year)
+        pdf.drawString(30, 548, f'Period: January 1 - {period_end:%B %d, %Y}')
         pdf.drawString(300, 548, 'Release date: ______________  Payment method: ______________')
         pdf.drawString(30, 532, 'Sign only after review and actual receipt of the amount written in Amount Received.')
-        pdf.drawString(30, 519, '* Needs review: recorded basis is incomplete or unverified.')
-        pdf.drawString(30, 506, 'Amounts may include a December advance; receipt does not waive any remaining entitlement.')
+        pdf.drawString(30, 519, '* Needs review: recorded basis is incomplete or unverified. Review later earnings separately.')
+        pdf.drawString(30, 506, 'Previously approved minimums are preserved; receipt does not waive any remaining entitlement.')
         pdf.setFont('Helvetica-Bold', 7)
         for x, label in (
             (30, 'No.'), (53, 'Employee'), (195, 'Position'), (280, 'Basic earned'),
@@ -8189,7 +8186,7 @@ def thirteenth_month_acknowledgment():
 
     def selected_rows():
         return [
-            row for row in build_thirteenth_month_rows(year)
+            row for row in build_thirteenth_month_rows(year, through_date=thirteenth_month_report_end(year))
             if row['employee'].id in selected
             and not row['employee'].is_archived
             and not row['employee'].registration_pending
@@ -8208,7 +8205,7 @@ def thirteenth_month_acknowledgment():
         db.session.expire_all()
         rows = selected_rows()
         if len(rows) != len(selected) or any(row['projection_error'] for row in rows):
-            abort(409, 'Staff or projection changed. Reload the report and review it again.')
+            abort(409, 'Staff or calculation changed. Reload the report and review it again.')
         if any(
             request.form.get(f'expected_{row["employee"].id}') != f'{row["offered_amount"]:.2f}'
             or request.form.get(f'review_{row["employee"].id}') != row['review_fingerprint']
@@ -8244,7 +8241,8 @@ def thirteenth_month():
         abort(400)
 
     has_payroll_access = can_manage_admin_payroll(current_user)
-    rows = build_thirteenth_month_rows(year, None if has_payroll_access else current_user.id)
+    report_end = thirteenth_month_report_end(year)
+    rows = build_thirteenth_month_rows(year, None if has_payroll_access else current_user.id, through_date=report_end)
     total_basic = sum(row['basic_pay'] for row in rows)
     total_thirteenth = sum(row['thirteenth_month'] for row in rows)
     if request.args.get('download') == 'true':
@@ -8253,7 +8251,7 @@ def thirteenth_month():
             current_user.id,
             f'13thMonth-{year}-{"all" if has_payroll_access else current_user.id}',
             cutoff_start=date(year, 1, 1),
-            cutoff_end=date(year, 12, 31),
+            cutoff_end=report_end,
             net_pay=total_thirteenth,
         )
         return send_file(
@@ -8266,6 +8264,7 @@ def thirteenth_month():
         'thirteenth_month.html',
         rows=rows,
         year=year,
+        report_end=report_end,
         total_basic=total_basic,
         total_thirteenth=total_thirteenth,
         incomplete=any(row['calculation_warnings'] for row in rows),
@@ -9134,13 +9133,17 @@ def medical_assistance_no_cache(response):
 
 def thirteenth_month_receipt_body(employee, year, row):
     commitment = row['commitment']
-    projected_days = commitment.projected_days if commitment else row['projected_days']
+    commitment_note = (
+        f'Previously approved minimum: PHP {float(commitment.guaranteed_amount):,.2f}\n'
+        if commitment else ''
+    )
     return (
         f'Employee: {employee.full_name()}\n'
         f'Calendar year: {year}\n'
+        f'Calculation through: {row["period_end"]:%B %d, %Y}\n'
         f'Recorded earned 13th-month subtotal: PHP {row["thirteenth_month"]:,.2f}\n'
-        f'Proposed 13th-month payment including any December advance: PHP {row["offered_amount"]:,.2f}\n'
-        f'Projected December workdays at approval: {projected_days}\n'
+        f'Proposed 13th-month payment: PHP {row["offered_amount"]:,.2f}\n'
+        f'{commitment_note}'
         'Payment date: ____________________\n\n'
         'I acknowledge receiving the proposed payment stated above. Sign only after '
         'the amount has actually been received. This unsigned form is not proof of payment.\n\n'
@@ -9171,7 +9174,7 @@ def hr_documents():
             year = request.form.get('year', type=int)
             if year is None or year < 2000 or year > datetime.now(ZoneInfo('Asia/Manila')).year:
                 abort(400, 'Select a valid calendar year.')
-            row = build_thirteenth_month_rows(year, employee.id)[0]
+            row = build_thirteenth_month_rows(year, employee.id, through_date=thirteenth_month_report_end(year))[0]
             if row['calculation_warnings'] or row['projection_error'] or row['offered_amount'] <= 0:
                 flash('Receipt not created: review the 13th-month calculation and its warnings first.', 'danger')
                 return redirect(url_for('hr_documents'))
@@ -9479,7 +9482,9 @@ def hr_documents():
                 receipt_year = int(match.group(1))
                 lock_attendance_employee(document.employee_id)
                 db.session.refresh(document.employee)
-                receipt_rows = build_thirteenth_month_rows(receipt_year, document.employee_id)
+                receipt_rows = build_thirteenth_month_rows(
+                    receipt_year, document.employee_id, through_date=thirteenth_month_report_end(receipt_year)
+                )
                 if not receipt_rows:
                     return 'The employee is not eligible for this receipt.', 409
                 receipt_row = receipt_rows[0]

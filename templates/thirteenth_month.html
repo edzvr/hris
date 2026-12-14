@@ -22,10 +22,10 @@
 <main class="page">
     <section class="panel">
         <h1>13th-Month Pay</h1>
-        <p>Computed from prorated basic salary earned during the selected calendar year, divided by 12. Based on available records; earlier earnings and payments must be reviewed separately.</p>
+        <p>Computed from prorated basic salary earned from January 1 through {{ report_end.strftime('%B %d, %Y') }}, divided by 12. Based on available records; earlier earnings and payments must be reviewed separately.</p>
         <p>Unpaid absences, late time, half-day, undertime, and holiday without pay reduce the 13th-month basis only when they reduce the employee's earned basic pay; they are not deducted again from the final 13th-month amount. Overtime, allowances, incentives, and statutory or loan deductions are excluded from the basis.</p>
-        <p>Each payroll cutoff is reconciled: completed attendance is used when present, with regular work capped at 5 PM; cutoffs without attendance use only saved basic pay from finalized payroll breakdowns when attendance reductions can be verified. Unverified records are marked for review. Actual paid basic salary and any applicable company policy must be checked before payment.</p>
-        <p>For December 2026, the proposed amount adds remaining Monday–Saturday days at the current daily rate divided by 12, including today if its attendance is incomplete. This is an advance, not earned salary. Approval locks a minimum; a higher earned entitlement remains payable.</p>
+        <p>Each payroll cutoff is reconciled: completed attendance is used when present, with regular work capped at 5 PM; cutoffs without attendance use only verified saved basic pay from finalized payroll breakdowns. Unverified records require review. Check actual paid basic salary and company policy before payment.</p>
+        {% if year == 2026 %}<p>For 2026, Monday–Saturday attendance is counted through December 15 or today, whichever is earlier; Sunday work requires review. December uses completed attendance only. No future days are projected. A previously approved minimum is preserved even if higher than the earned subtotal. Review later earnings and pay any higher full-year entitlement separately.</p>{% endif %}
         {% if incomplete %}
         <p role="alert"><strong>Needs review:</strong> This report is incomplete. Amounts and totals are verified subtotals only, not final 13th-month entitlements.</p>
         {% endif %}
@@ -51,7 +51,7 @@
             <input type="hidden" name="expected_{{ row.employee.id }}" value="{{ '%.2f'|format(row.offered_amount) }}">
             <input type="hidden" name="review_{{ row.employee.id }}" value="{{ row.review_fingerprint }}">
             <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
-                {{ row.employee.full_name() }} — PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.commitment %} (approved minimum){% elif row.projected_days %} ({{ row.projected_days }} projected days){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
+                {{ row.employee.full_name() }} — PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.commitment %} (includes approved minimum){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
             </label>
             {% endfor %}
             <label style="display:block"><input type="checkbox" name="reviewed" value="1"> I reviewed the selected staff amounts and warnings and approve their minimum payments.</label>
@@ -84,7 +84,7 @@
                     </td>
                     <td>PHP {{ '%.2f'|format(row.basic_pay) }}</td>
                     <td>PHP {{ '%.2f'|format(row.thirteenth_month) }}</td>
-                    <td>PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.commitment %}<br><small>Approved minimum</small>{% elif row.projected_days %}<br><small>{{ row.projected_days }} projected days × PHP {{ '%.2f'|format(row.projected_rate) }} ÷ 12</small>{% endif %}</td>
+                    <td>PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.commitment %}<br><small>Includes approved minimum of PHP {{ '%.2f'|format(row.commitment.guaranteed_amount) }}</small>{% endif %}</td>
                 </tr>
             {% else %}
                 <tr><td colspan="4">No payroll or attendance records found for {{ year }}.</td></tr>

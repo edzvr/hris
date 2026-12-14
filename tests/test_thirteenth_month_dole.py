@@ -11,11 +11,11 @@ from hris import (
     app,
     build_thirteenth_month_rows,
     daily_rate_on,
-    remaining_december_workdays,
     record_daily_rate_change,
     seed_trece_minimum_wage_history,
     thirteenth_month_acknowledgment_pdf,
     thirteenth_month_pdf,
+    thirteenth_month_report_end,
 )
 from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, db
 
@@ -352,15 +352,16 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert response.status_code == 200 and response.mimetype == 'application/pdf'
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Basic Fallback' in text and 'Other Company' not in text
-        assert 'PHP 967.50' in text and '* Needs review' in text
+        assert 'PHP 53.75' in text and '* Needs review' in text
         assert 'PREVIEW - NOT FOR SIGNATURE' in text
         assert 'only after review and actual receipt' in text
         assert 'does not waive any remaining entitlement' in text
-        assert 'Above earned: PHP 913.75' in text
         with app.app_context():
-            fingerprint = build_thirteenth_month_rows(year, payroll_staff)[0]['review_fingerprint']
+            fingerprint = build_thirteenth_month_rows(
+                year, payroll_staff, through_date=thirteenth_month_report_end(year)
+            )[0]['review_fingerprint']
         approval = {**payload, 'action': 'approve', 'reviewed': '1',
-                    f'expected_{payroll_staff}': '967.50', f'review_{payroll_staff}': fingerprint}
+                    f'expected_{payroll_staff}': '53.75', f'review_{payroll_staff}': fingerprint}
         assert client.post('/13th-month/acknowledgment', data={**approval, 'reviewed': ''}).status_code == 400
         assert client.post('/13th-month/acknowledgment', data={
             **approval, f'expected_{payroll_staff}': '100.00',
@@ -369,7 +370,10 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert response.status_code == 200
         with app.app_context():
             saved = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
-            assert float(saved.guaranteed_amount) == 967.50 and saved.projected_days == 17
+            assert float(saved.guaranteed_amount) == 53.75 and saved.projected_days == 0
+            # Simulate a minimum previously approved under the old projection rule.
+            saved.guaranteed_amount = 967.50
+            saved.projected_days = 17
             db.session.add(attended(payroll_staff, date(2026, 12, 14)))
             db.session.commit()
         monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 20))
@@ -406,14 +410,7 @@ def test_group_acknowledgment_paginates_without_losing_staff():
     assert 'PHP 2,500.00' in text and 'Approved / released by' in text
 
 
-def test_december_projection_excludes_sundays_and_already_recorded_days():
-    assert remaining_december_workdays(date(2026, 12, 12), set()) == 17
-    assert remaining_december_workdays(date(2026, 12, 12), {date(2026, 12, 12)}) == 16
-    assert remaining_december_workdays(date(2026, 12, 12), {date(2026, 12, 12), date(2026, 12, 14)}) == 15
-    assert remaining_december_workdays(date(2027, 12, 12), set()) == 0
-
-
-def test_december_projection_does_not_repeat_finalized_payroll_without_attendance(payroll_staff, monkeypatch):
+def test_december_crossing_cutoff_does_not_count_full_payroll(payroll_staff, monkeypatch):
     monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
     with app.app_context():
         db.session.add(attended(payroll_staff, date(2026, 9, 7)))
@@ -422,13 +419,70 @@ def test_december_projection_does_not_repeat_finalized_payroll_without_attendanc
             cutoff_end=date(2026, 12, 18), is_paid=True, payslip_snapshot=saved_earnings(3870),
         ))
         db.session.commit()
-        row = build_thirteenth_month_rows(2026, payroll_staff)[0]
-        assert row['basic_pay'] == 4515
-        assert row['projected_days'] == 11
-        assert row['offered_amount'] == 967.50
+        row = build_thirteenth_month_rows(
+            2026, payroll_staff, through_date=thirteenth_month_report_end(2026)
+        )[0]
+        assert row['basic_pay'] == 645
+        assert row['projected_days'] == 0
+        assert row['offered_amount'] == 53.75
+        assert row['calculation_warnings']
 
 
-def test_receipt_issue_rejects_stale_projection(payroll_staff, monkeypatch):
+def test_december_report_uses_actual_attendance_through_fifteenth(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 14))
+    with app.app_context():
+        sunday = Holiday(date=date(2026, 12, 13), description='Sunday test',
+                         holiday_type='Special Non-Working Holiday')
+        db.session.add(sunday)
+        db.session.add_all([
+            attended(payroll_staff, date(2026, 12, 12)),
+            attended(payroll_staff, date(2026, 12, 13)),
+            attended(payroll_staff, date(2026, 12, 14), 12),
+            attended(payroll_staff, date(2026, 12, 15)),
+            attended(payroll_staff, date(2026, 12, 16)),
+            Payroll(employee_id=payroll_staff, cutoff_start=date(2026, 12, 12),
+                    cutoff_end=date(2026, 12, 18), is_paid=True,
+                    payslip_snapshot=saved_earnings(3870)),
+        ])
+        db.session.commit()
+        try:
+            row = build_thirteenth_month_rows(
+                2026, payroll_staff, through_date=thirteenth_month_report_end(2026)
+            )[0]
+            assert row['basic_pay'] == 967.50
+            assert row['offered_amount'] == 80.62
+            assert any('Sunday attendance' in warning for warning in row['calculation_warnings'])
+            assert not any('payslip shows' in warning for warning in row['calculation_warnings'])
+            monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 20))
+            row = build_thirteenth_month_rows(
+                2026, payroll_staff, through_date=thirteenth_month_report_end(2026)
+            )[0]
+            assert row['basic_pay'] == 1612.50
+            assert row['offered_amount'] == 134.38
+            full_year = build_thirteenth_month_rows(2026, payroll_staff)[0]
+            assert full_year['basic_pay'] == 2902.50
+            assert full_year['offered_amount'] == 241.88
+        finally:
+            db.session.delete(sunday)
+            db.session.commit()
+
+
+def test_december_finalized_cutoff_without_attendance_is_excluded(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        db.session.add(Payroll(
+            employee_id=payroll_staff, cutoff_start=date(2026, 11, 28),
+            cutoff_end=date(2026, 12, 4), is_paid=True, payslip_snapshot=saved_earnings(3870),
+        ))
+        db.session.commit()
+        row = build_thirteenth_month_rows(
+            2026, payroll_staff, through_date=thirteenth_month_report_end(2026)
+        )[0]
+        assert row['basic_pay'] == 0
+        assert row['calculation_warnings']
+
+
+def test_receipt_issue_rejects_stale_attendance(payroll_staff, monkeypatch):
     monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
     with app.app_context():
         admin = Employee(first_name='Stale', last_name='Admin', role='admin')
