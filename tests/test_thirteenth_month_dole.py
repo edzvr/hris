@@ -482,6 +482,43 @@ def test_december_finalized_cutoff_without_attendance_is_excluded(payroll_staff,
         assert row['calculation_warnings']
 
 
+def test_report_shows_absent_late_and_short_hours_breakdown(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        admin = Employee(first_name='Breakdown', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add_all([
+            attended(payroll_staff, date(2026, 9, 7)),
+            Attendance(employee_id=payroll_staff, date=date(2026, 9, 8), company='Trece-Uno',
+                       status='Late', clock_in=at(date(2026, 9, 8), 9), clock_out=at(date(2026, 9, 8), 17)),
+            Attendance(employee_id=payroll_staff, date=date(2026, 9, 9), company='Trece-Uno', status='Absent'),
+            Attendance(employee_id=payroll_staff, date=date(2026, 9, 13), company='Trece-Uno', status='Absent'),
+        ])
+        db.session.commit()
+        admin_id = admin.id
+        row = build_thirteenth_month_rows(
+            2026, payroll_staff, through_date=thirteenth_month_report_end(2026)
+        )[0]
+        assert row['days_paid'] == 2 and row['late_days'] == 1 and row['short_days'] == 1
+        assert row['absent_days'] == 1 and row['absent_dates'] == [date(2026, 9, 9)]
+    client = app.test_client()
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['_fresh'] = True
+        html = client.get('/13th-month?year=2026').get_data(as_text=True)
+        assert 'Days worked' in html and 'Absent:' in html and 'Late:' in html
+        assert '2026-09-09' in html
+        pdf = client.get('/13th-month?year=2026&download=true')
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert 'Days worked: 2 | Absent: 1 | Late: 1' in text
+    finally:
+        with app.app_context():
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
 def test_receipt_issue_rejects_stale_attendance(payroll_staff, monkeypatch):
     monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 12))
     with app.app_context():

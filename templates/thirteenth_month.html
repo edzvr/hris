@@ -76,6 +76,16 @@
             {% for row in rows %}
                 <tr>
                     <td>{{ row.employee.full_name() }}
+                        <div><small>
+                            Days worked: <strong>{{ row.days_paid }}</strong> ·
+                            Absent: <strong style="color:#c0392b">{{ row.absent_days }}</strong>{% if row.absent_dates %} ({{ row.absent_dates|map('string')|join(', ') }}){% endif %} ·
+                            Late: <strong>{{ row.late_days }}</strong> ·
+                            Short-hours days: <strong>{{ row.short_days }}</strong> ({{ '%.2f'|format(row.hours_short) }} hrs)
+                            {% if row.short_deduction > 0 %}<br>Basic reduced by PHP {{ '%.2f'|format(row.short_deduction) }} due to late/undertime/half-day{% endif %}
+                            {% if row.holiday_days %}<br>Holiday premium excluded: PHP {{ '%.2f'|format(row.holiday_excluded) }} ({{ row.holiday_days }} day(s)){% endif %}
+                            {% for line in row.rate_lines %}<br>{{ line.days }} day(s) × PHP {{ '%.2f'|format(line.rate) }} = PHP {{ '%.2f'|format(line.amount) }}{% endfor %}
+                            {% if row.payroll_basic %}<br>Saved payroll basic (no attendance): PHP {{ '%.2f'|format(row.payroll_basic) }}{% endif %}
+                        </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>
                             <ul>{% for warning in row.calculation_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>

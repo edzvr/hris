@@ -5580,7 +5580,8 @@ def dashboard_staff():
     thirteenth_month = thirteenth_month_rows[0] if thirteenth_month_rows else {
         'basic_pay': 0.0, 'thirteenth_month': 0.0, 'payroll_periods': 0, 'source': 'attendance',
         'daily_rate': float(current_user.daily_rate or 0), 'rate_lines': [], 'days_paid': 0, 'full_day_pay': 0.0,
-        'short_deduction': 0.0, 'hours_short': 0.0, 'short_days': 0, 'absent_days': 0,
+        'short_deduction': 0.0, 'hours_short': 0.0, 'short_days': 0, 'late_days': 0,
+        'absent_days': 0, 'absent_dates': [],
         'holiday_days': 0, 'holiday_excluded': 0.0,
         'calculation_warnings': [], 'attendance_basic': 0.0, 'payroll_basic': 0.0, 'coverage_start': None,
     }
@@ -7813,7 +7814,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             ).group_by(Attendance.date).having(db.func.count(Attendance.id) > 1).all()
         }
         basic_pay = full_day_pay = hours_short = holiday_excluded = 0.0
-        days_paid = short_days = holiday_days = 0
+        days_paid = short_days = holiday_days = late_days = 0
         rate_lines = {}
         attendance_basic_by_date = {}
         for record in attendance_records:
@@ -7833,6 +7834,8 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             attendance_basic_by_date[record.date] += base_pay
             full_day_pay += daily_rate
             days_paid += 1
+            if str(record.status or '').lower() == 'late':
+                late_days += 1
             line = rate_lines.setdefault(round(daily_rate, 2), {
                 'rate': round(daily_rate, 2), 'days': 0, 'amount': 0.0,
                 'first_date': record.date, 'last_date': record.date,
@@ -7843,12 +7846,16 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             if hours < 8.0:
                 hours_short += 8.0 - hours
                 short_days += 1
-        absent_days = Attendance.query.filter(
-            Attendance.employee_id == employee.id,
-            Attendance.date >= year_start,
-            Attendance.date <= year_end,
-            Attendance.status == 'Absent',
-        ).count()
+        absent_dates = sorted({
+            day for (day,) in db.session.query(Attendance.date).filter(
+                Attendance.employee_id == employee.id,
+                Attendance.date >= year_start,
+                Attendance.date <= year_end,
+                db.func.lower(db.func.coalesce(Attendance.status, '')) == 'absent',
+            ).all()
+            if not (exclude_sundays and day.weekday() == 6)
+        })
+        absent_days = len(absent_dates)
         payroll_records = Payroll.query.filter(
             Payroll.employee_id == employee.id,
             Payroll.cutoff_end >= year_start,
@@ -7974,7 +7981,9 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'short_deduction': round(full_day_pay - attendance_basic, 2),
             'hours_short': round(hours_short, 2),
             'short_days': short_days,
+            'late_days': late_days,
             'absent_days': absent_days,
+            'absent_dates': absent_dates,
             'holiday_days': holiday_days,
             'holiday_excluded': round(holiday_excluded, 2),
         })
@@ -8031,7 +8040,7 @@ def thirteenth_month_pdf(year, rows, verification):
     y -= 18
     pdf.setFont('Helvetica', 9)
     for row in rows:
-        if y < (120 if row['calculation_warnings'] else 90):
+        if y < (150 if row['calculation_warnings'] else 120):
             pdf.showPage()
             y = 750
             pdf.setFont('Helvetica', 9)
@@ -8040,6 +8049,23 @@ def thirteenth_month_pdf(year, rows, verification):
         pdf.drawRightString(430, y, f'PHP {row["thirteenth_month"]:,.2f}')
         pdf.drawRightString(540, y, f'PHP {row["offered_amount"]:,.2f}')
         y -= 16
+        pdf.setFont('Helvetica', 7)
+        summary = (
+            f'Days worked: {row["days_paid"]} | Absent: {row["absent_days"]} | Late: {row["late_days"]} | '
+            f'Short-hours days: {row["short_days"]} ({row["hours_short"]:.2f} hrs, PHP {row["short_deduction"]:,.2f} basic reduced)'
+        )
+        pdf.drawString(50, y, summary)
+        y -= 11
+        for line in row['rate_lines']:
+            pdf.drawString(
+                50, y, f'{line["days"]} day(s) x PHP {line["rate"]:,.2f} = PHP {line["amount"]:,.2f}'
+            )
+            y -= 10
+        if row['payroll_basic']:
+            pdf.drawString(50, y, f'Saved payroll basic (no attendance): PHP {row["payroll_basic"]:,.2f}')
+            y -= 10
+        y -= 4
+        pdf.setFont('Helvetica', 9)
         if row['calculation_warnings']:
             pdf.setFont('Helvetica-Bold', 8)
             pdf.drawString(50, y, 'INCOMPLETE - verified subtotal only; needs review')
