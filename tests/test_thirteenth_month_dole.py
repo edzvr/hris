@@ -16,6 +16,7 @@ from hris import (
     thirteenth_month_acknowledgment_pdf,
     thirteenth_month_pdf,
     thirteenth_month_report_end,
+    thirteenth_month_receipt_body,
 )
 from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, db
 
@@ -241,6 +242,10 @@ def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypa
             doc_id = document.id
             assert 'PHP 53.75' in document.body
             assert 'not proof of payment' in document.body
+            assert 'Net basic salary earned: PHP 645.00' in document.body
+            assert 'Recorded absent:' in document.body and 'Late:' in document.body
+            assert 'Payment method:' in document.body and 'Amount received (words):' in document.body
+            assert 'Proposed' not in document.body
         assert response.location.endswith(f'#document-{doc_id}')
         page = client.get('/hr-documents').get_data(as_text=True)
         assert f'id="document-{doc_id}"' in page
@@ -258,6 +263,13 @@ def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypa
         assert client.get(f'/hr-documents/{doc_id}/download').status_code == 403
         with client.session_transaction() as session:
             session['_user_id'] = str(admin_id)
+        draft_pdf = client.get(f'/hr-documents/{doc_id}/download')
+        assert draft_pdf.status_code == 200
+        draft_page = PdfReader(BytesIO(draft_pdf.data)).pages[0]
+        assert len(draft_page.images) >= 1
+        draft_text = draft_page.extract_text()
+        assert 'Net basic salary earned: PHP 645.00' in draft_text
+        assert 'Amount received (words):' in draft_text
         assert client.post('/hr-documents', data={'action': 'issue', 'document_id': doc_id}).status_code == 400
         assert client.post('/hr-documents', data={
             'action': 'issue', 'document_id': doc_id, 'csrf_token': 'receipt-token',
@@ -367,6 +379,8 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'does not waive any remaining entitlement' in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
+        assert 'Worked: 1 days | Recorded absent: 0 | Late: 0' in text
+        assert 'Attendance full-rate basic: PHP 645.00' in text
         with app.app_context():
             verification = PayslipVerification.query.filter_by(
                 employee_id=admin_id, document_type='thirteenth_ack'
@@ -428,7 +442,9 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
 def test_group_acknowledgment_paginates_without_losing_staff():
     rows = [
         {'employee': SimpleNamespace(full_name=lambda i=i: f'Staff Member {i}', job_description='Staff'),
-         'basic_pay': 1200, 'thirteenth_month': 100, 'offered_amount': 100, 'calculation_warnings': []}
+         'basic_pay': 1200, 'thirteenth_month': 100, 'offered_amount': 100, 'calculation_warnings': [],
+         'days_paid': 2, 'absent_days': 1, 'late_days': 1, 'hours_short': 0.5,
+         'full_day_pay': 1300, 'short_deduction': 100, 'payroll_basic': 0, 'holiday_excluded': 0}
         for i in range(1, 26)
     ]
     pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', rows, {
@@ -533,6 +549,12 @@ def test_report_shows_absent_late_and_short_hours_breakdown(payroll_staff, monke
         )[0]
         assert row['days_paid'] == 2 and row['late_days'] == 1 and row['short_days'] == 1
         assert row['absent_days'] == 1 and row['absent_dates'] == [date(2026, 9, 9)]
+        body = thirteenth_month_receipt_body(db.session.get(Employee, payroll_staff), 2026, row)
+        assert 'Worked: 2 days | Recorded absent: 1 | Late: 1' in body
+        assert 'Attendance full-rate basic: PHP 1,290.00' in body
+        assert 'Less short time: PHP 80.62' in body
+        assert 'Net basic salary earned: PHP 1,209.38' in body
+        assert 'Recorded absences are not deducted again' in body
     client = app.test_client()
     try:
         with client.session_transaction() as session:

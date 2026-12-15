@@ -8105,6 +8105,17 @@ def thirteenth_month_pdf(year, rows, verification):
     return buffer
 
 
+def thirteenth_month_attendance_summary(row):
+    return [
+        f'Worked: {row["days_paid"]} days | Recorded absent: {row["absent_days"]} | '
+        f'Late: {row["late_days"]} | Short hours: {row["hours_short"]:.2f}',
+        f'Attendance full-rate basic: PHP {row["full_day_pay"]:,.2f} | '
+        f'Less short time: PHP {row["short_deduction"]:,.2f}',
+        f'Verified payroll basic: PHP {row["payroll_basic"]:,.2f} | '
+        f'Holiday premium excluded: PHP {row["holiday_excluded"]:,.2f}',
+    ]
+
+
 def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, approved=False):
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=landscape(letter))
@@ -8124,7 +8135,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(300, 548, 'Payment method: ______________  Reference no.: ______________')
         pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 708, 516, width=54, height=54)
         pdf.setFont('Helvetica', 8)
-        pdf.drawString(30, 532, 'I acknowledge receipt of the amount written below for my 13th-month pay for the period stated.')
+        pdf.drawString(30, 532, 'I acknowledge receipt of the amount below for the stated period and that the computation was explained to me.')
         pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement.')
         pdf.drawString(30, 508, '* Needs review. Check the report and any previously approved minimum before release.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
@@ -8142,7 +8153,11 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     for index, row in enumerate(rows, 1):
         names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
         positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
-        height = max(42, 12 * max(len(names), len(positions)) + 24)
+        details = [
+            line for detail in thirteenth_month_attendance_summary(row)
+            for line in simpleSplit(detail, 'Helvetica', 7, 390)
+        ]
+        height = 12 * max(len(names), len(positions)) + 10 * len(details) + 15
         if y - height < 85:
             pdf.showPage()
             y = page_header()
@@ -8155,6 +8170,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawRightString(350, y - 15, f'PHP {row["basic_pay"]:,.2f}')
         pdf.drawRightString(444, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
         pdf.setFont('Helvetica', 7)
+        for line_no, detail in enumerate(details):
+            pdf.drawString(53, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
         pdf.drawString(455, y - height + 10, 'In words: __________________________')
         pdf.setFont('Helvetica', 8)
         if row['calculation_warnings']:
@@ -8614,6 +8631,7 @@ def hr_document_footer_note(document_type):
 def hr_document_pdf(document, body_override=None, status_override=None, require_verification=False):
     employee = document.employee
     prepared_by = document.creator.full_name() if document.creator else 'Admin / HR'
+    require_verification = require_verification or document.document_type == '13th Month Receipt'
     try:
         ensure_document_verification_columns()
         verification = build_document_verification(
@@ -9170,23 +9188,25 @@ def medical_assistance_no_cache(response):
 
 
 def thirteenth_month_receipt_body(employee, year, row):
-    commitment = row['commitment']
-    commitment_note = (
-        f'Previously approved minimum: PHP {float(commitment.guaranteed_amount):,.2f}\n'
-        if commitment else ''
-    )
+    attendance_summary = '\n'.join(thirteenth_month_attendance_summary(row))
     return (
         f'Employee: {employee.full_name()}\n'
-        f'Calendar year: {year}\n'
-        f'Calculation through: {row["period_end"]:%B %d, %Y}\n'
-        f'Recorded earned 13th-month subtotal: PHP {row["thirteenth_month"]:,.2f}\n'
-        f'Proposed 13th-month payment: PHP {row["offered_amount"]:,.2f}\n'
-        f'{commitment_note}'
-        'Payment date: ____________________\n\n'
-        'I acknowledge receiving the proposed payment stated above. Sign only after '
-        'the amount has actually been received. This unsigned form is not proof of payment.\n\n'
-        'The amount is based on available records. Any higher earned entitlement remains '
-        'payable; this receipt is not a waiver of any remaining entitlement.'
+        f'Position: {employee.job_description or "Not specified"}\n'
+        f'Period: January 1, {year} to {row["period_end"]:%B %d, %Y}\n\n'
+        f'{attendance_summary}\n'
+        f'Net basic salary earned: PHP {row["basic_pay"]:,.2f}\n'
+        f'13th-month earned (net basic / 12): PHP {row["thirteenth_month"]:,.2f}\n'
+        'Recorded absences are not deducted again. Overtime, holiday premiums and '
+        'non-basic allowances are excluded.\n\n'
+        'Amount received (figures): PHP ____________________\n'
+        'Amount received (words): ______________________________________________\n'
+        'Payment method: ____________________  Reference no.: ____________________\n'
+        'Date received: ____________________\n\n'
+        'I acknowledge receipt of the amount written above as 13th-month pay for the '
+        'period stated, and that the computation has been explained to me. Sign only '
+        'after receiving payment. This unsigned form is not proof of payment.\n\n'
+        'Review any previously approved minimum before release. This receipt does not '
+        'waive any remaining entitlement.'
     )
 
 
