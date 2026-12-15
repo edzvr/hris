@@ -685,6 +685,44 @@ class ThirteenthMonthHistoricalBasis(db.Model):
     recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ThirteenthMonthHistoricalRevision(db.Model):
+    __tablename__ = "thirteenth_month_historical_revisions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    basis_id = db.Column(db.Integer, db.ForeignKey("thirteenth_month_historical_basis.id"), nullable=False)
+    previous_values = db.Column(db.Text, nullable=False)
+    corrected_values = db.Column(db.Text, nullable=False)
+    reason = db.Column(db.String(300), nullable=False)
+    corrected_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    corrected_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ThirteenthMonthProvisionalTarget(db.Model):
+    __tablename__ = "thirteenth_month_provisional_targets"
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    target_amount = db.Column(db.Numeric(12, 2), nullable=False)
+    is_pending = db.Column(db.Boolean, nullable=False, default=True)
+    note = db.Column(db.String(300), nullable=False)
+    recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ThirteenthMonthSILProposal(db.Model):
+    __tablename__ = "thirteenth_month_sil_proposals"
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    days = db.Column(db.Numeric(6, 2), nullable=False)
+    daily_rate = db.Column(db.Numeric(12, 2), nullable=False)
+    note = db.Column(db.String(300), nullable=False)
+    recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class EmployeeLiability(db.Model):
     __tablename__ = "employee_liabilities"
 

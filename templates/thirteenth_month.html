@@ -57,7 +57,76 @@
             <label><input type="checkbox" name="confirmed" value="1" required> I checked the staff and basic pay against the manual payroll source.</label>
             <button class="btn" type="submit">Save Pre-HRIS Record</button>
         </form>
-        <p>One record per employee. An existing record cannot be overwritten here.</p>
+        <p>One record per employee. Correct an existing record below; earlier values are kept in the audit history. Existing issued documents are not changed.</p>
+        {% for row in rows if row.historical_basis %}
+        {% set basis = row.historical_basis %}
+        {% set revisions = revision_history.get(basis.id, []) %}
+        <details>
+            <summary>{{ row.employee.full_name() }} — PHP {{ '%.2f'|format(basis.basic_pay) }}, {{ basis.recorded_days }} days</summary>
+            <p>Current source: {{ basis.source_reference }}<br>Review note: {{ basis.review_note }}</p>
+            <form method="post" action="{{ url_for('correct_thirteenth_month_pre_hris', basis_id=basis.id) }}" class="actions">
+                <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+                <input type="hidden" name="expected_revision" value="{{ revisions[0].id if revisions else 0 }}">
+                <label>Corrected basic pay (PHP) <input type="number" name="basic_pay" min="0.01" max="999999999.99" step="0.01" value="{{ basis.basic_pay }}" required></label>
+                <label>Corrected days <input type="number" name="recorded_days" min="0.01" max="243" step="0.01" value="{{ basis.recorded_days }}" required></label>
+                <label>Corrected source <input type="text" name="source_reference" maxlength="200" value="{{ basis.source_reference }}" required></label>
+                <label>Review note <input type="text" name="review_note" maxlength="300" value="{{ basis.review_note }}" required></label>
+                <label>Reason for correction <input type="text" name="reason" maxlength="300" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> I reviewed the corrected source and values.</label>
+                <button class="btn" type="submit">Save Audited Correction</button>
+            </form>
+            {% for revision in revisions %}
+            <p>Corrected by {{ revision.actor }} at {{ revision.at }} (UTC): {{ revision.reason }}<br>
+                Previous: PHP {{ revision.previous.basic_pay }}, {{ revision.previous.recorded_days }} days; {{ revision.previous.source_reference }}; {{ revision.previous.review_note }}<br>
+                Corrected: PHP {{ revision.corrected.basic_pay }}, {{ revision.corrected.recorded_days }} days; {{ revision.corrected.source_reference }}; {{ revision.corrected.review_note }}</p>
+            {% endfor %}
+        </details>
+        {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if is_admin and year == 2026 %}
+    <section class="panel" id="provisional-target">
+        <h2>Provisional 13th-Month Target</h2>
+        <p>For review only. A target is not earned basic pay, approved pay, or proof of payment. It is not included in the acknowledgment or report totals.</p>
+        {% for row in rows if not row.employee.is_archived and not row.employee.registration_pending %}
+        <details>
+            <summary>{{ row.employee.full_name() }}{% if row.provisional_target %} — PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}{% endif %}</summary>
+            <form method="post" action="{{ url_for('save_thirteenth_month_provisional_target') }}" class="actions">
+                <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+                <input type="hidden" name="employee_id" value="{{ row.employee.id }}">
+                <input type="hidden" name="expected_revision" value="{{ row.target_revision.id if row.target_revision else 0 }}">
+                <label>Target (PHP) <input type="number" name="target_amount" min="0.01" max="999999999.99" step="0.01" value="{{ row.provisional_target.target_amount if row.provisional_target else '' }}" required></label>
+                <label>Reason / pending source <input type="text" name="note" maxlength="300" required></label>
+                <label>Status <select name="state"><option value="pending">Pending review</option>{% if row.provisional_target %}<option value="resolved">Resolved after source review</option>{% endif %}</select></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> I understand this is provisional and not an approval or payment.</label>
+                <button class="btn" type="submit">Save Provisional Target</button>
+            </form>
+        </details>
+        {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if is_admin and year == 2026 %}
+    <section class="panel" id="sil-proposal">
+        <h2>Individual SIL Cash Conversion</h2>
+        <p>Enter each person's days and rate after checking eligibility and previous payments. This proposal is separate from 13th-month basic pay. Saving does not record payment or deduct leave credits; SIL appears only on the individual receipt, not the group sheet.</p>
+        {% for row in rows if not row.employee.is_archived and not row.employee.registration_pending %}
+        <details>
+            <summary>{{ row.employee.full_name() }}{% if row.sil_proposal %} — {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }}{% endif %}</summary>
+            <p>HRIS SIL eligibility: {{ 'Eligible' if row.employee.sil_eligible else 'Not eligible' }}; current credit balance: {{ row.employee.sil_credits }} day(s). Verify the 2026 balance separately.</p>
+            <form method="post" action="{{ url_for('save_thirteenth_month_sil_proposal') }}" class="actions">
+                <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+                <input type="hidden" name="employee_id" value="{{ row.employee.id }}">
+                <input type="hidden" name="expected_revision" value="{{ row.sil_proposal.id if row.sil_proposal else 0 }}">
+                <label>Days <input type="number" name="days" min="0.01" max="365" step="0.01" required></label>
+                <label>Daily rate (PHP) <input type="number" name="daily_rate" min="0.01" max="999999999.99" step="0.01" required></label>
+                <label>Review note <input type="text" name="note" maxlength="300" required></label>
+                <label><input type="checkbox" name="confirmed" value="1" required> I reviewed this proposal; verify eligibility and prior payments before release.</label>
+                <button class="btn" type="submit">Save SIL Proposal</button>
+            </form>
+        </details>
+        {% endfor %}
     </section>
     {% endif %}
 
@@ -110,6 +179,8 @@
                             {% for line in row.rate_lines %}<br>{{ line.days }} day(s) × PHP {{ '%.2f'|format(line.rate) }} = PHP {{ '%.2f'|format(line.amount) }}{% endfor %}
                             {% if row.payroll_basic %}<br>Saved payroll basic (no attendance): PHP {{ '%.2f'|format(row.payroll_basic) }}{% endif %}
                             {% if row.historical_basis %}<br><strong>Pre-HRIS manual payroll ({{ row.historical_basis.period_start }} to {{ row.historical_basis.period_end }}): PHP {{ '%.2f'|format(row.historical_basic) }}</strong> · {{ row.historical_basis.recorded_days }} days from source (needs review){% endif %}
+                            {% if row.provisional_target %}<br><strong>Provisional target: PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}</strong> · Difference from earned: PHP {{ '%.2f'|format(row.provisional_adjustment) }}. Not approved or included in report totals. {{ row.provisional_target.note }}{% endif %}
+                            {% if row.sil_proposal %}<br><strong>SIL proposal: {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>

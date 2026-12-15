@@ -95,3 +95,55 @@ def test_thirteenth_month_historical_basis_migration_is_idempotent():
         assert {'employee_id', 'year'} == set(
             inspector.get_unique_constraints('thirteenth_month_historical_basis')[0]['column_names']
         )
+
+
+def test_thirteenth_month_historical_revision_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f4d5e6f7a8b9_add_thirteenth_historical_revisions.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_revision_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('CREATE TABLE thirteenth_month_historical_basis (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_historical_revisions' in sa.inspect(connection).get_table_names()
+
+
+def test_thirteenth_month_provisional_target_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f5d6e7f8a9b0_add_thirteenth_provisional_targets.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_target_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_provisional_targets' in sa.inspect(connection).get_table_names()
+
+
+def test_thirteenth_month_sil_proposal_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f6e7f8a9b0c1_add_thirteenth_sil_proposals.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_sil_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_sil_proposals' in sa.inspect(connection).get_table_names()

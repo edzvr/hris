@@ -9,7 +9,7 @@ import tempfile
 from contextlib import closing
 from html import escape
 from urllib.parse import urlsplit
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import struct
 from math import isfinite
 from datetime import datetime, date, timedelta, time, timezone
@@ -332,6 +332,9 @@ from models import (
     Payroll,
     ThirteenthMonthCommitment,
     ThirteenthMonthHistoricalBasis,
+    ThirteenthMonthHistoricalRevision,
+    ThirteenthMonthProvisionalTarget,
+    ThirteenthMonthSILProposal,
     EmployeeLiability,
     MedicalAssistanceRequest,
     MedicalAssistanceDocument,
@@ -7802,6 +7805,12 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         item.employee_id: item
         for item in ThirteenthMonthHistoricalBasis.query.filter_by(year=year).all()
     }
+    sil_proposals = {}
+    sil_query = ThirteenthMonthSILProposal.query.filter_by(year=year)
+    if employee_id is not None:
+        sil_query = sil_query.filter_by(employee_id=employee_id)
+    for proposal in sil_query.order_by(ThirteenthMonthSILProposal.id.desc()).all():
+        sil_proposals.setdefault(proposal.employee_id, proposal)
 
     for employee in employees:
         historical_basis = historical.get(employee.id)
@@ -7970,13 +7979,24 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             payroll_periods += 1
             counted_starts.append(record.cutoff_start)
         historical_basic = float(historical_basis.basic_pay) if historical_included else 0.0
-        basic_pay = attendance_basic + payroll_basic + historical_basic
+        if historical_included:
+            # Reconcile the net with the two monetary amounts printed on the voucher.
+            attendance_basic = float(
+                Decimal(str(round(full_day_pay, 2)))
+                - Decimal(str(round(full_day_pay - attendance_basic, 2)))
+            )
+            basic_decimal = (Decimal(str(attendance_basic)) + Decimal(str(round(payroll_basic, 2)))
+                             + historical_basis.basic_pay)
+            basic_pay = float(basic_decimal)
+            earned_thirteenth = float((basic_decimal / 12).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+        else:
+            basic_pay = attendance_basic + payroll_basic
+            earned_thirteenth = round(basic_pay / 12, 2)
         if historical_included:
             counted_starts.append(historical_basis.period_start)
         coverage_start = min(counted_starts) if counted_starts else None
         if payroll_periods:
             source = 'mixed' if attendance_basic_by_date else 'payroll'
-        earned_thirteenth = round(basic_pay / 12, 2)
         commitment = commitments.get(employee.id)
         projected_days = 0
         projected_rate = 0.0
@@ -7999,6 +8019,12 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'payroll_basic': round(payroll_basic, 2),
             'historical_basic': round(historical_basic, 2),
             'historical_basis': historical_basis if historical_included else None,
+            'sil_proposal': sil_proposals.get(employee.id),
+            'sil_amount': (
+                (sil_proposals[employee.id].days * sil_proposals[employee.id].daily_rate)
+                .quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                if employee.id in sil_proposals else Decimal('0.00')
+            ),
             'source': source,
             'coverage_start': coverage_start,
             'calculation_warnings': calculation_warnings,
@@ -8099,6 +8125,12 @@ def thirteenth_month_pdf(year, rows, verification):
             pdf.drawString(
                 50, y, f'Pre-HRIS {basis.period_start} to {basis.period_end}: '
                 f'PHP {row["historical_basic"]:,.2f} | {basis.recorded_days} days (review)'
+            )
+            y -= 10
+        if row.get('provisional_target'):
+            pdf.drawString(
+                50, y, f'Provisional target: PHP {row["provisional_target"].target_amount:,.2f} '
+                f'| Above earned: PHP {row["provisional_adjustment"]:,.2f} (not approved)'
             )
             y -= 10
         y -= 4
@@ -8375,6 +8407,153 @@ def add_thirteenth_month_pre_hris():
     return redirect(url_for('thirteenth_month', year=2026, _anchor='pre-hris'))
 
 
+@app.route('/13th-month/pre-hris/<int:basis_id>/correct', methods=['POST'])
+@login_required
+def correct_thirteenth_month_pre_hris(basis_id):
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    basis = db.session.get(ThirteenthMonthHistoricalBasis, basis_id)
+    if not basis or basis.year != 2026:
+        abort(404)
+    basic = request.form.get('basic_pay', '').strip()
+    days = request.form.get('recorded_days', '').strip()
+    source = request.form.get('source_reference', '').strip()
+    note = request.form.get('review_note', '').strip()
+    reason = request.form.get('reason', '').strip()
+    version = request.form.get('expected_revision', type=int)
+    if (not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
+            or not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
+            or Decimal(basic) <= 0 or not 0 < Decimal(days) <= 243
+            or Decimal(basic) != Decimal(days) * Decimal('600')
+            or not 0 < len(source) <= 200 or not 0 < len(note) <= 300
+            or not 0 < len(reason) <= 300 or version is None or version < 0
+            or request.form.get('confirmed') != '1'):
+        abort(400, 'Correction requires matching days and basic pay, source, review note, reason, and confirmation.')
+    try:
+        lock_attendance_employee(basis.employee_id)
+        db.session.refresh(basis)
+        latest = (ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis.id)
+                  .order_by(ThirteenthMonthHistoricalRevision.id.desc()).first())
+        if (latest.id if latest else 0) != version:
+            abort(409, 'This record was changed by another user. Reload and review it before correcting.')
+
+        def snapshot():
+            return json.dumps({
+                'basic_pay': str(basis.basic_pay), 'recorded_days': str(basis.recorded_days),
+                'source_reference': basis.source_reference, 'review_note': basis.review_note,
+                'recorded_by': basis.recorded_by, 'recorded_at': basis.recorded_at.isoformat(),
+            }, sort_keys=True)
+
+        previous = snapshot()
+        basis.basic_pay = Decimal(basic)
+        basis.recorded_days = Decimal(days)
+        basis.source_reference = source
+        basis.review_note = note
+        basis.recorded_by = current_user.id
+        basis.recorded_at = datetime.utcnow()
+        db.session.add(ThirteenthMonthHistoricalRevision(
+            basis_id=basis.id, previous_values=previous, corrected_values=snapshot(),
+            reason=reason, corrected_by=current_user.id,
+        ))
+        db.session.commit()
+        flash('Pre-HRIS correction saved with audit history. Review any existing drafts and warnings.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not correct Pre-HRIS basis %s.', basis_id)
+        abort(500, 'Pre-HRIS correction could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='pre-hris'))
+
+
+@app.route('/13th-month/provisional-target', methods=['POST'])
+@login_required
+def save_thirteenth_month_provisional_target():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    employee = Employee.query.filter(
+        Employee.id == request.form.get('employee_id', type=int),
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        Employee.role.ilike('%staff%'),
+    ).first_or_404()
+    amount = request.form.get('target_amount', '').strip()
+    note = request.form.get('note', '').strip()
+    state = request.form.get('state', 'pending')
+    version = request.form.get('expected_revision', type=int)
+    if (not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', amount)
+            or Decimal(amount) <= 0 or not 0 < len(note) <= 300
+            or state not in ('pending', 'resolved')
+            or version is None or version < 0 or request.form.get('confirmed') != '1'):
+        abort(400, 'A positive target, review note and confirmation are required.')
+    try:
+        lock_attendance_employee(employee.id)
+        latest = (ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=employee.id, year=2026)
+                  .order_by(ThirteenthMonthProvisionalTarget.id.desc()).first())
+        if (latest.id if latest else 0) != version:
+            abort(409, 'This target has changed. Reload and review it before saving.')
+        if state == 'resolved' and (not latest or not latest.is_pending):
+            abort(400, 'There is no pending target to resolve.')
+        db.session.add(ThirteenthMonthProvisionalTarget(
+            employee_id=employee.id, year=2026, target_amount=Decimal(amount),
+            is_pending=state == 'pending', note=note, recorded_by=current_user.id,
+        ))
+        db.session.commit()
+        flash('Provisional target saved; it is not approved pay or recorded payment.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not save provisional 13th-month target for employee %s.', employee.id)
+        abort(500, 'Provisional target could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='provisional-target'))
+
+
+@app.route('/13th-month/sil-proposal', methods=['POST'])
+@login_required
+def save_thirteenth_month_sil_proposal():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    employee = Employee.query.filter(
+        Employee.id == request.form.get('employee_id', type=int),
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        Employee.role.ilike('%staff%'),
+    ).first_or_404()
+    days = request.form.get('days', '').strip()
+    rate = request.form.get('daily_rate', '').strip()
+    note = request.form.get('note', '').strip()
+    version = request.form.get('expected_revision', type=int)
+    if (not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
+            or not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', rate)
+            or not 0 < Decimal(days) <= 365 or Decimal(rate) <= 0
+            or not 0 < len(note) <= 300 or version is None or version < 0
+            or request.form.get('confirmed') != '1'):
+        abort(400, 'SIL days, rate, review note and confirmation are required.')
+    if Decimal(days) * Decimal(rate) > Decimal('999999999.99'):
+        abort(400, 'SIL amount is too large.')
+    try:
+        lock_attendance_employee(employee.id)
+        latest = (ThirteenthMonthSILProposal.query.filter_by(employee_id=employee.id, year=2026)
+                  .order_by(ThirteenthMonthSILProposal.id.desc()).first())
+        if (latest.id if latest else 0) != version:
+            abort(409, 'This SIL proposal has changed. Reload and review it before saving.')
+        db.session.add(ThirteenthMonthSILProposal(
+            employee_id=employee.id, year=2026, days=Decimal(days),
+            daily_rate=Decimal(rate), note=note, recorded_by=current_user.id,
+        ))
+        db.session.commit()
+        flash('SIL proposal saved. No payment or leave-credit adjustment was recorded.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not save SIL proposal for employee %s.', employee.id)
+        abort(500, 'SIL proposal could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='sil-proposal'))
+
+
 @app.route('/13th-month')
 @login_required
 def thirteenth_month():
@@ -8388,6 +8567,21 @@ def thirteenth_month():
     has_payroll_access = can_manage_admin_payroll(current_user)
     report_end = thirteenth_month_report_end(year)
     rows = build_thirteenth_month_rows(year, None if has_payroll_access else current_user.id, through_date=report_end)
+    targets = {}
+    target_query = ThirteenthMonthProvisionalTarget.query.filter_by(year=year)
+    if not has_payroll_access:
+        target_query = target_query.filter_by(employee_id=current_user.id)
+    for target in target_query.order_by(ThirteenthMonthProvisionalTarget.id.desc()).all():
+        targets.setdefault(target.employee_id, target)
+    for row in rows:
+        latest_target = targets.get(row['employee'].id)
+        target = latest_target if latest_target and latest_target.is_pending else None
+        row['target_revision'] = latest_target
+        row['provisional_target'] = target
+        row['provisional_adjustment'] = (
+            float(max(Decimal('0'), target.target_amount - Decimal(str(row['thirteenth_month']))))
+            if target else 0.0
+        )
     total_basic = sum(row['basic_pay'] for row in rows)
     total_thirteenth = sum(row['thirteenth_month'] for row in rows)
     if request.args.get('download') == 'true':
@@ -8405,6 +8599,17 @@ def thirteenth_month():
             download_name=f'13th_Month_Pay_{year}.pdf',
             mimetype='application/pdf',
         )
+    revision_history = {}
+    if has_payroll_access and year == 2026:
+        for revision, actor in (db.session.query(ThirteenthMonthHistoricalRevision, Employee)
+                                .join(Employee, Employee.id == ThirteenthMonthHistoricalRevision.corrected_by)
+                                .order_by(ThirteenthMonthHistoricalRevision.id.desc()).all()):
+            revision_history.setdefault(revision.basis_id, []).append({
+                'id': revision.id, 'actor': actor.full_name(),
+                'at': revision.corrected_at, 'reason': revision.reason,
+                'previous': json.loads(revision.previous_values),
+                'corrected': json.loads(revision.corrected_values),
+            })
     return render_template(
         'thirteenth_month.html',
         rows=rows,
@@ -8413,6 +8618,7 @@ def thirteenth_month():
         total_basic=total_basic,
         total_thirteenth=total_thirteenth,
         incomplete=any(row['calculation_warnings'] for row in rows),
+        revision_history=revision_history,
         is_admin=has_payroll_access,
         acknowledgment_groups={
             company: [
@@ -9280,6 +9486,19 @@ def medical_assistance_no_cache(response):
 
 def thirteenth_month_receipt_body(employee, year, row):
     attendance_summary = '\n'.join(thirteenth_month_attendance_summary(row))
+    sil = row.get('sil_proposal')
+    sil_details = ''
+    receipt_kind = '13th-month pay'
+    if sil:
+        sil_amount = (sil.days * sil.daily_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        combined = Decimal(str(row['offered_amount'])) + sil_amount
+        sil_details = (
+            f'13th-month proposed / approved minimum: PHP {row["offered_amount"]:,.2f}\n'
+            f'SIL cash conversion: {sil.days} days x PHP {sil.daily_rate:,.2f} = PHP {sil_amount:,.2f}\n'
+            f'Proposed total (13th-month plus SIL): PHP {combined:,.2f}\n'
+            'SIL conversion is separate from the 13th-month basic salary computation.\n'
+        )
+        receipt_kind = '13th-month pay and SIL cash conversion'
     return (
         f'Employee: {employee.full_name()}\n'
         f'Position: {employee.job_description or "Not specified"}\n'
@@ -9287,18 +9506,25 @@ def thirteenth_month_receipt_body(employee, year, row):
         f'{attendance_summary}\n'
         f'Net basic salary earned: PHP {row["basic_pay"]:,.2f}\n'
         f'13th-month earned (net basic / 12): PHP {row["thirteenth_month"]:,.2f}\n'
+        f'{sil_details}'
         'Recorded absences are not deducted again. Overtime, holiday premiums and '
         'non-basic allowances are excluded.\n\n'
         'Amount received (figures): PHP ____________________\n'
         'Amount received (words): ______________________________________________\n'
         'Payment method: ____________________  Reference no.: ____________________\n'
         'Date received: ____________________\n\n'
-        'I acknowledge receipt of the amount written above as 13th-month pay for the '
+        f'I acknowledge receipt of the amount written above as {receipt_kind} for the '
         'period stated, and that the computation has been explained to me. Sign only '
         'after receiving payment. This unsigned form is not proof of payment.\n\n'
         'Review any previously approved minimum before release. This receipt does not '
         'waive any remaining entitlement.'
     )
+
+
+def thirteenth_month_target_is_pending(employee_id, year):
+    target = (ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=employee_id, year=year)
+              .order_by(ThirteenthMonthProvisionalTarget.id.desc()).first())
+    return bool(target and target.is_pending)
 
 
 @app.route('/hr-documents', methods=['GET', 'POST'])
@@ -9324,6 +9550,9 @@ def hr_documents():
             if year is None or year < 2000 or year > datetime.now(ZoneInfo('Asia/Manila')).year:
                 abort(400, 'Select a valid calendar year.')
             row = build_thirteenth_month_rows(year, employee.id, through_date=thirteenth_month_report_end(year))[0]
+            if thirteenth_month_target_is_pending(employee.id, year):
+                flash('Receipt not created: resolve the provisional target after reviewing the prior payroll source.', 'danger')
+                return redirect(url_for('hr_documents', _anchor='document-feedback'))
             if row['calculation_warnings'] or row['projection_error'] or row['offered_amount'] <= 0:
                 flash(f'Receipt not created for {employee.full_name()}. Review the 13th-month report before creating a receipt.', 'danger')
                 for warning in row['calculation_warnings'][:3]:
@@ -9646,6 +9875,7 @@ def hr_documents():
                     return 'The employee is not eligible for this receipt.', 409
                 receipt_row = receipt_rows[0]
                 if (receipt_row['calculation_warnings'] or receipt_row['projection_error']
+                        or thirteenth_month_target_is_pending(document.employee_id, receipt_year)
                         or receipt_row['offered_amount'] <= 0
                         or document.body != thirteenth_month_receipt_body(document.employee, receipt_year, receipt_row)):
                     return 'The calculation changed or needs review. Create a new receipt draft.', 409

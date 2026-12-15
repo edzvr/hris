@@ -17,8 +17,9 @@ from hris import (
     thirteenth_month_pdf,
     thirteenth_month_report_end,
     thirteenth_month_receipt_body,
+    thirteenth_month_review_fingerprint,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, db
 
 
 def at(day, hour):
@@ -589,6 +590,231 @@ def test_pre_hris_basis_is_separate_and_prevents_double_counting(payroll_staff, 
     finally:
         with app.app_context():
             ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_pre_hris_correction_is_audited_and_rejects_stale_submissions(payroll_staff):
+    with app.app_context():
+        admin = Employee(first_name='Correction', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.flush()
+        basis = ThirteenthMonthHistoricalBasis(
+            employee_id=payroll_staff, year=2026, period_start=date(2026, 1, 1),
+            period_end=date(2026, 8, 31), basic_pay=1200, recorded_days=2,
+            source_reference='Original source', review_note='Original review',
+            recorded_by=admin.id,
+        )
+        db.session.add(basis)
+        db.session.commit()
+        admin_id, basis_id = admin.id, basis.id
+        before = thirteenth_month_review_fingerprint(
+            build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+        )
+    client = app.test_client()
+    payload = {
+        'csrf_token': 'token', 'expected_revision': '0', 'basic_pay': '600',
+        'recorded_days': '1', 'source_reference': 'Corrected source',
+        'review_note': 'Sunday excluded; review attendance', 'reason': 'Corrected source',
+        'confirmed': '1',
+    }
+    url = f'/13th-month/pre-hris/{basis_id}/correct'
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post(url, data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post(url, data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post(url, data={**payload, 'basic_pay': '601'}).status_code == 400
+        assert client.post(url, data={**payload, 'confirmed': ''}).status_code == 400
+        response = client.post(url, data=payload, follow_redirects=True)
+        assert response.status_code == 200 and b'correction saved with audit history' in response.data
+        assert b'Original source' in response.data and b'Corrected source' in response.data
+        assert client.post(url, data=payload).status_code == 409
+        with app.app_context():
+            basis = db.session.get(ThirteenthMonthHistoricalBasis, basis_id)
+            revision = ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis_id).one()
+            assert basis.basic_pay == 600 and basis.recorded_days == 1
+            assert json.loads(revision.previous_values)['source_reference'] == 'Original source'
+            assert json.loads(revision.corrected_values)['source_reference'] == 'Corrected source'
+            assert revision.corrected_by == admin_id
+            after = thirteenth_month_review_fingerprint(
+                build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            )
+            assert before != after
+    finally:
+        with app.app_context():
+            ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis_id).delete()
+            ThirteenthMonthHistoricalBasis.query.filter_by(id=basis_id).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_pre_hris_rounding_reconciles_printed_amounts_and_half_cents(payroll_staff):
+    with app.app_context():
+        admin = Employee(first_name='Rounding', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.flush()
+        db.session.add(ThirteenthMonthHistoricalBasis(
+            employee_id=payroll_staff, year=2026, period_start=date(2026, 1, 1),
+            period_end=date(2026, 8, 31), basic_pay=1200, recorded_days=2,
+            source_reference='Test source', review_note='Review', recorded_by=admin.id,
+        ))
+        db.session.add_all([
+            attended(payroll_staff, date(2026, 9, 7), 12),
+            attended(payroll_staff, date(2026, 9, 8), 12),
+            attended(payroll_staff, date(2026, 9, 9), 12),
+        ])
+        db.session.commit()
+        admin_id = admin.id
+        try:
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['attendance_basic'] == 967.50
+            assert row['basic_pay'] == 2167.50
+            assert row['thirteenth_month'] == 180.63
+            db.session.add(Attendance(
+                employee_id=payroll_staff, date=date(2026, 9, 10), company='Trece-Uno',
+                status='Late', clock_in=at(date(2026, 9, 10), 9),
+                clock_out=at(date(2026, 9, 10), 17),
+            ))
+            db.session.commit()
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['attendance_basic'] == 1531.88
+            assert round(row['full_day_pay'] - row['short_deduction'], 2) == row['attendance_basic']
+        finally:
+            ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_staff):
+    with app.app_context():
+        admin = Employee(first_name='Target', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add(attended(payroll_staff, date(2026, 9, 7)))
+        db.session.commit()
+        admin_id = admin.id
+        before = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+        earned, offered = before['thirteenth_month'], before['offered_amount']
+    client = app.test_client()
+    payload = {
+        'employee_id': str(payroll_staff), 'target_amount': '1000.00',
+        'note': 'Awaiting prior company payroll source', 'expected_revision': '0',
+        'confirmed': '1', 'csrf_token': 'token',
+    }
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post('/13th-month/provisional-target', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post('/13th-month/provisional-target', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/provisional-target', data={**payload, 'note': ''}).status_code == 400
+        assert client.post('/13th-month/provisional-target', data=payload).status_code == 302
+        assert client.post('/13th-month/provisional-target', data=payload).status_code == 409
+        with app.app_context():
+            target = ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).one()
+            assert target.target_amount == 1000 and target.recorded_by == admin_id
+            target_id = target.id
+            after = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert after['thirteenth_month'] == earned and after['offered_amount'] == offered
+            assert ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).count() == 0
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        html = client.get('/13th-month?year=2026').get_data(as_text=True)
+        assert 'Provisional target: PHP 1000.00' in html
+        assert 'Not approved or included in report totals' in html
+        assert 'Awaiting prior company payroll source' in html
+        pdf = client.get('/13th-month?year=2026&download=true')
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert 'Provisional target: PHP 1,000.00' in text and '(not approved)' in text
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['hr_document_csrf'] = 'receipt-token'
+        response = client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': 2026,
+        }, follow_redirects=True)
+        assert b'resolve the provisional target' in response.data
+        assert client.post('/13th-month/provisional-target', data={
+            **payload, 'expected_revision': str(target_id), 'state': 'resolved',
+            'note': 'Prior source reviewed',
+        }).status_code == 302
+        with app.app_context():
+            assert ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).count() == 2
+    finally:
+        with app.app_context():
+            ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            PayslipVerification.query.filter_by(employee_id=payroll_staff).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        admin = Employee(first_name='SIL', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add(attended(payroll_staff, date(2026, 9, 7)))
+        db.session.commit()
+        admin_id = admin.id
+        original_credits = db.session.get(Employee, payroll_staff).sil_credits
+    client = app.test_client()
+    payload = {
+        'employee_id': str(payroll_staff), 'days': '5', 'daily_rate': '645',
+        'note': 'Reviewed SIL conversion', 'expected_revision': '0',
+        'confirmed': '1', 'csrf_token': 'token',
+    }
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post('/13th-month/sil-proposal', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['hr_document_csrf'] = 'receipt-token'
+        assert client.post('/13th-month/sil-proposal', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/sil-proposal', data={**payload, 'days': '0'}).status_code == 400
+        assert client.post('/13th-month/sil-proposal', data=payload).status_code == 302
+        assert client.post('/13th-month/sil-proposal', data=payload).status_code == 409
+        with app.app_context():
+            proposal = ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff).one()
+            proposal_id = proposal.id
+            employee = db.session.get(Employee, payroll_staff)
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['basic_pay'] == 645 and row['thirteenth_month'] == 53.75
+            assert row['sil_amount'] == 3225 and employee.sil_credits == original_credits
+            body = thirteenth_month_receipt_body(employee, 2026, row)
+            assert 'SIL cash conversion: 5.00 days x PHP 645.00 = PHP 3,225.00' in body
+            assert 'Proposed total (13th-month plus SIL): PHP 3,278.75' in body
+        html = client.get('/13th-month?year=2026').get_data(as_text=True)
+        assert 'SIL proposal:' in html and '3225.00' in html and '3278.75' in html
+        assert client.post('/hr-documents', data={
+            'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
+            'employee_id': payroll_staff, 'year': 2026,
+        }).status_code == 302
+        with app.app_context():
+            doc_id = HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').one().id
+        assert client.post('/13th-month/sil-proposal', data={
+            **payload, 'expected_revision': str(proposal_id), 'days': '4',
+        }).status_code == 302
+        response = client.post('/hr-documents', data={
+            'action': 'issue', 'csrf_token': 'receipt-token', 'document_id': doc_id,
+        })
+        assert response.status_code == 409
+    finally:
+        with app.app_context():
+            HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').delete()
+            ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff).delete()
             PayslipVerification.query.filter_by(employee_id=admin_id).delete()
             db.session.delete(db.session.get(Employee, admin_id))
             db.session.commit()
