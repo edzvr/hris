@@ -74,3 +74,24 @@ def test_thirteenth_month_commitment_migration_is_idempotent():
         assert {'employee_id', 'year'} == set(
             inspector.get_unique_constraints('thirteenth_month_commitments')[0]['column_names']
         )
+
+
+def test_thirteenth_month_historical_basis_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f3c4d5e6f7a8_add_thirteenth_month_historical_basis.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_historical_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        inspector = sa.inspect(connection)
+        assert 'thirteenth_month_historical_basis' in inspector.get_table_names()
+        assert {'employee_id', 'year'} == set(
+            inspector.get_unique_constraints('thirteenth_month_historical_basis')[0]['column_names']
+        )

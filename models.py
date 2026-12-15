@@ -668,6 +668,23 @@ class ThirteenthMonthCommitment(db.Model):
     approved_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ThirteenthMonthHistoricalBasis(db.Model):
+    __tablename__ = "thirteenth_month_historical_basis"
+    __table_args__ = (db.UniqueConstraint("employee_id", "year"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    period_start = db.Column(db.Date, nullable=False)
+    period_end = db.Column(db.Date, nullable=False)
+    basic_pay = db.Column(db.Numeric(12, 2), nullable=False)
+    recorded_days = db.Column(db.Numeric(6, 2), nullable=False)
+    source_reference = db.Column(db.String(200), nullable=False)
+    review_note = db.Column(db.String(300), nullable=False)
+    recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class EmployeeLiability(db.Model):
     __tablename__ = "employee_liabilities"
 

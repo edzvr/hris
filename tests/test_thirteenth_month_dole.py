@@ -18,7 +18,7 @@ from hris import (
     thirteenth_month_report_end,
     thirteenth_month_receipt_body,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, db
 
 
 def at(day, hour):
@@ -35,6 +35,7 @@ def free_weekday(start, used):
 def cleanup(employee_id, holiday_id=None):
     db.session.rollback()
     ThirteenthMonthCommitment.query.filter_by(employee_id=employee_id).delete()
+    ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=employee_id).delete()
     Payroll.query.filter_by(employee_id=employee_id).delete()
     DailyRateHistory.query.filter_by(employee_id=employee_id).delete()
     Attendance.query.filter_by(employee_id=employee_id).delete()
@@ -379,7 +380,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'does not waive any remaining entitlement' in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
-        assert 'Worked: 1 days | Recorded absent: 0 | Late: 0' in text
+        assert 'HRIS worked: 1 days | Recorded absent: 0 | Late: 0' in text
         assert 'Attendance full-rate basic: PHP 645.00' in text
         with app.app_context():
             verification = PayslipVerification.query.filter_by(
@@ -444,7 +445,8 @@ def test_group_acknowledgment_paginates_without_losing_staff():
         {'employee': SimpleNamespace(full_name=lambda i=i: f'Staff Member {i}', job_description='Staff'),
          'basic_pay': 1200, 'thirteenth_month': 100, 'offered_amount': 100, 'calculation_warnings': [],
          'days_paid': 2, 'absent_days': 1, 'late_days': 1, 'hours_short': 0.5,
-         'full_day_pay': 1300, 'short_deduction': 100, 'payroll_basic': 0, 'holiday_excluded': 0}
+         'full_day_pay': 1300, 'short_deduction': 100, 'payroll_basic': 0, 'holiday_excluded': 0,
+         'historical_basis': None, 'historical_basic': 0}
         for i in range(1, 26)
     ]
     pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', rows, {
@@ -530,6 +532,68 @@ def test_december_finalized_cutoff_without_attendance_is_excluded(payroll_staff,
         assert row['calculation_warnings']
 
 
+def test_pre_hris_basis_is_separate_and_prevents_double_counting(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        admin = Employee(first_name='Historical', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.add_all([
+            attended(payroll_staff, date(2026, 8, 29)),
+            attended(payroll_staff, date(2026, 9, 1)),
+            Payroll(employee_id=payroll_staff, cutoff_start=date(2026, 8, 29),
+                    cutoff_end=date(2026, 9, 4), is_paid=True,
+                    payslip_snapshot=saved_earnings(3870)),
+        ])
+        db.session.commit()
+        admin_id = admin.id
+    client = app.test_client()
+    payload = {'employee_id': str(payroll_staff), 'basic_pay': '1200.00',
+               'recorded_days': '2', 'confirmed': '1', 'csrf_token': 'pre-token'}
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'pre-token'
+        assert client.post('/13th-month/pre-hris', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post('/13th-month/pre-hris', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        client.post('/13th-month/pre-hris', data={**payload, 'confirmed': ''})
+        client.post('/13th-month/pre-hris', data={**payload, 'basic_pay': '1201.00'})
+        with app.app_context():
+            assert ThirteenthMonthHistoricalBasis.query.count() == 0
+        response = client.post('/13th-month/pre-hris', data=payload, follow_redirects=True)
+        assert b'Pre-HRIS basic pay saved' in response.data
+        assert b'Pre-HRIS manual payroll' in response.data
+        assert b'1845.00' in response.data and b'153.75' in response.data
+        response = client.post('/13th-month/pre-hris', data=payload, follow_redirects=True)
+        assert b'already exists' in response.data
+        with app.app_context():
+            assert ThirteenthMonthHistoricalBasis.query.count() == 1
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['historical_basic'] == 1200 and row['attendance_basic'] == 645
+            assert row['payroll_basic'] == 0 and row['basic_pay'] == 1845
+            assert any('crosses the Pre-HRIS boundary' in item for item in row['calculation_warnings'])
+            assert any('day count' in item for item in row['calculation_warnings'])
+            partial = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 8, 30))[0]
+            assert partial['historical_basic'] == 0 and partial['basic_pay'] == 645
+            assert any('cannot be allocated' in item for item in partial['calculation_warnings'])
+        pdf = client.get('/13th-month?year=2026&download=true')
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert 'Pre-HRIS 2026-01-01 to 2026-08-31: PHP 1,200.00' in text
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        staff_page = client.get('/13th-month?year=2026').get_data(as_text=True)
+        assert 'Pre-HRIS manual payroll' in staff_page and '1845.00' in staff_page
+        assert 'Save Pre-HRIS Record' not in staff_page
+    finally:
+        with app.app_context():
+            ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
 def test_report_shows_absent_late_and_short_hours_breakdown(payroll_staff, monkeypatch):
     monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
     with app.app_context():
@@ -550,7 +614,7 @@ def test_report_shows_absent_late_and_short_hours_breakdown(payroll_staff, monke
         assert row['days_paid'] == 2 and row['late_days'] == 1 and row['short_days'] == 1
         assert row['absent_days'] == 1 and row['absent_dates'] == [date(2026, 9, 9)]
         body = thirteenth_month_receipt_body(db.session.get(Employee, payroll_staff), 2026, row)
-        assert 'Worked: 2 days | Recorded absent: 1 | Late: 1' in body
+        assert 'HRIS worked: 2 days | Recorded absent: 1 | Late: 1' in body
         assert 'Attendance full-rate basic: PHP 1,290.00' in body
         assert 'Less short time: PHP 80.62' in body
         assert 'Net basic salary earned: PHP 1,209.38' in body
@@ -561,11 +625,11 @@ def test_report_shows_absent_late_and_short_hours_breakdown(payroll_staff, monke
             session['_user_id'] = str(admin_id)
             session['_fresh'] = True
         html = client.get('/13th-month?year=2026').get_data(as_text=True)
-        assert 'Days worked' in html and 'Absent:' in html and 'Late:' in html
+        assert 'HRIS days worked' in html and 'Absent:' in html and 'Late:' in html
         assert '2026-09-09' in html
         pdf = client.get('/13th-month?year=2026&download=true')
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
-        assert 'Days worked: 2 | Absent: 1 | Late: 1' in text
+        assert 'HRIS days worked: 2 | Absent: 1 | Late: 1' in text
     finally:
         with app.app_context():
             PayslipVerification.query.filter_by(employee_id=admin_id).delete()

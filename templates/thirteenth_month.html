@@ -22,6 +22,9 @@
 <main class="page">
     <section class="panel">
         <h1>13th-Month Pay</h1>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}<p role="{{ 'alert' if category == 'danger' else 'status' }}"><strong>{{ message }}</strong></p>{% endfor %}
+        {% endwith %}
         <p>Computed from prorated basic salary earned from January 1 through {{ report_end.strftime('%B %d, %Y') }}, divided by 12. Based on available records; earlier earnings and payments must be reviewed separately.</p>
         <p>Unpaid absences, late time, half-day, undertime, and holiday without pay reduce the 13th-month basis only when they reduce the employee's earned basic pay; they are not deducted again from the final 13th-month amount. Overtime, allowances, incentives, and statutory or loan deductions are excluded from the basis.</p>
         <p>Each payroll cutoff is reconciled: completed attendance is used when present, with regular work capped at 5 PM; cutoffs without attendance use only verified saved basic pay from finalized payroll breakdowns. Unverified records require review. Check actual paid basic salary and company policy before payment.</p>
@@ -36,6 +39,27 @@
             <a class="btn" href="{{ url_for('thirteenth_month', year=year, download='true') }}">Download Authenticated PDF</a>
         </form>
     </section>
+
+    {% if is_admin and year == 2026 %}
+    <section class="panel" id="pre-hris">
+        <h2>Pre-HRIS Manual Payroll (Trece-Uno)</h2>
+        <p>Enter the verified basic pay and total days from the January 1–August 31, 2026 source for each staff member. Basic pay must equal the recorded days × PHP 600. HRIS records from the same period are not counted again. Day counts and the August cutoff need review.</p>
+        <form method="post" action="{{ url_for('add_thirteenth_month_pre_hris') }}" class="actions">
+            <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+            <label>Staff <select name="employee_id" required>
+                <option value="">Select staff</option>
+                {% for row in rows if (row.employee.company or '')|trim|lower == 'trece-uno' and not row.employee.is_archived and not row.employee.registration_pending %}
+                <option value="{{ row.employee.id }}">{{ row.employee.full_name() }}{% if row.historical_basis %} (already recorded){% endif %}</option>
+                {% endfor %}
+            </select></label>
+            <label>Pre-HRIS basic pay (PHP) <input type="number" name="basic_pay" min="0.01" max="999999999.99" step="0.01" required></label>
+            <label>Total days in source <input type="number" name="recorded_days" min="0.01" max="243" step="0.01" required></label>
+            <label><input type="checkbox" name="confirmed" value="1" required> I checked the staff and basic pay against the manual payroll source.</label>
+            <button class="btn" type="submit">Save Pre-HRIS Record</button>
+        </form>
+        <p>One record per employee. An existing record cannot be overwritten here.</p>
+    </section>
+    {% endif %}
 
     {% if is_admin and acknowledgment_groups %}
     <section class="panel">
@@ -77,7 +101,7 @@
                 <tr>
                     <td>{{ row.employee.full_name() }}
                         <div><small>
-                            Days worked: <strong>{{ row.days_paid }}</strong> ·
+                            HRIS days worked: <strong>{{ row.days_paid }}</strong> ·
                             Absent: <strong style="color:#c0392b">{{ row.absent_days }}</strong>{% if row.absent_dates %} ({{ row.absent_dates|map('string')|join(', ') }}){% endif %} ·
                             Late: <strong>{{ row.late_days }}</strong> ·
                             Short-hours days: <strong>{{ row.short_days }}</strong> ({{ '%.2f'|format(row.hours_short) }} hrs)
@@ -85,6 +109,7 @@
                             {% if row.holiday_days %}<br>Holiday premium excluded: PHP {{ '%.2f'|format(row.holiday_excluded) }} ({{ row.holiday_days }} day(s)){% endif %}
                             {% for line in row.rate_lines %}<br>{{ line.days }} day(s) × PHP {{ '%.2f'|format(line.rate) }} = PHP {{ '%.2f'|format(line.amount) }}{% endfor %}
                             {% if row.payroll_basic %}<br>Saved payroll basic (no attendance): PHP {{ '%.2f'|format(row.payroll_basic) }}{% endif %}
+                            {% if row.historical_basis %}<br><strong>Pre-HRIS manual payroll ({{ row.historical_basis.period_start }} to {{ row.historical_basis.period_end }}): PHP {{ '%.2f'|format(row.historical_basic) }}</strong> · {{ row.historical_basis.recorded_days }} days from source (needs review){% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>

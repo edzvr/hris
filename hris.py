@@ -331,6 +331,7 @@ from models import (
     Bulletin,
     Payroll,
     ThirteenthMonthCommitment,
+    ThirteenthMonthHistoricalBasis,
     EmployeeLiability,
     MedicalAssistanceRequest,
     MedicalAssistanceDocument,
@@ -7774,6 +7775,7 @@ def thirteenth_month_review_fingerprint(row):
         row['offered_amount'], row['projected_days'], row['projected_rate'],
         commitment.id if commitment else None, row['calculation_warnings'],
         row['period_end'].isoformat(),
+        row['historical_basic'],
     ]
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
 
@@ -7796,11 +7798,21 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         item.employee_id: item
         for item in ThirteenthMonthCommitment.query.filter_by(year=year).all()
     }
+    historical = {
+        item.employee_id: item
+        for item in ThirteenthMonthHistoricalBasis.query.filter_by(year=year).all()
+    }
 
     for employee in employees:
+        historical_basis = historical.get(employee.id)
+        historical_included = bool(
+            historical_basis and year_start <= historical_basis.period_start
+            and historical_basis.period_end <= year_end
+        )
+        hris_start = historical_basis.period_end + timedelta(days=1) if historical_included else year_start
         attendance_records = Attendance.query.filter(
             Attendance.employee_id == employee.id,
-            Attendance.date >= year_start,
+            Attendance.date >= hris_start,
             Attendance.date <= year_end,
             Attendance.clock_in != None,
             Attendance.clock_out != None,
@@ -7809,7 +7821,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         duplicate_dates = {
             day for (day,) in db.session.query(Attendance.date).filter(
                 Attendance.employee_id == employee.id,
-                Attendance.date >= year_start,
+                Attendance.date >= hris_start,
                 Attendance.date <= year_end,
             ).group_by(Attendance.date).having(db.func.count(Attendance.id) > 1).all()
         }
@@ -7849,7 +7861,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         absent_dates = sorted({
             day for (day,) in db.session.query(Attendance.date).filter(
                 Attendance.employee_id == employee.id,
-                Attendance.date >= year_start,
+                Attendance.date >= hris_start,
                 Attendance.date <= year_end,
                 db.func.lower(db.func.coalesce(Attendance.status, '')) == 'absent',
             ).all()
@@ -7858,14 +7870,23 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         absent_days = len(absent_dates)
         payroll_records = Payroll.query.filter(
             Payroll.employee_id == employee.id,
-            Payroll.cutoff_end >= year_start,
+            Payroll.cutoff_end >= hris_start,
             Payroll.cutoff_start <= year_end,
         ).all()
         source = 'attendance'
         calculation_warnings = []
+        if historical_included:
+            calculation_warnings.append(
+                f'Pre-HRIS {historical_basis.period_start} to {historical_basis.period_end}: '
+                f'{historical_basis.review_note}'
+            )
+        elif historical_basis:
+            calculation_warnings.append(
+                'Pre-HRIS basic pay covers dates outside this report and cannot be allocated; review it separately.'
+            )
         incomplete_dates = Attendance.query.filter(
             Attendance.employee_id == employee.id,
-            Attendance.date >= year_start,
+            Attendance.date >= hris_start,
             Attendance.date <= year_end,
             db.or_(Attendance.clock_in.is_(None), Attendance.clock_out.is_(None)),
             db.func.lower(db.func.coalesce(Attendance.status, '')) != 'absent',
@@ -7903,7 +7924,11 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             saved_basic, snapshot_error = thirteenth_month_saved_basic(record)
             if covered_dates:
                 # Compare earned basic pay after any safely attributable attendance reduction.
-                crosses_period = record.cutoff_start < year_start or record.cutoff_end > year_end
+                crosses_period = record.cutoff_start < hris_start or record.cutoff_end > year_end
+                if historical_included and record.cutoff_start < hris_start:
+                    calculation_warnings.append(
+                        f'{period}: crosses the Pre-HRIS boundary; verify the HRIS attendance portion.'
+                    )
                 if record.is_paid:
                     if snapshot_error:
                         calculation_warnings.append(
@@ -7927,7 +7952,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
                     )
                 continue
             error = snapshot_error
-            if record.cutoff_start < year_start or record.cutoff_end > year_end:
+            if record.cutoff_start < hris_start or record.cutoff_end > year_end:
                 error = 'Cutoff crosses the reporting period; restore attendance to allocate basic pay.'
             elif through_date and year == 2026 and record.cutoff_end >= date(2026, 12, 1):
                 error = 'December requires complete attendance for this report.'
@@ -7944,7 +7969,10 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             payroll_basic += saved_basic
             payroll_periods += 1
             counted_starts.append(record.cutoff_start)
-        basic_pay = attendance_basic + payroll_basic
+        historical_basic = float(historical_basis.basic_pay) if historical_included else 0.0
+        basic_pay = attendance_basic + payroll_basic + historical_basic
+        if historical_included:
+            counted_starts.append(historical_basis.period_start)
         coverage_start = min(counted_starts) if counted_starts else None
         if payroll_periods:
             source = 'mixed' if attendance_basic_by_date else 'payroll'
@@ -7969,6 +7997,8 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'payroll_periods': payroll_periods,
             'attendance_basic': round(attendance_basic, 2),
             'payroll_basic': round(payroll_basic, 2),
+            'historical_basic': round(historical_basic, 2),
+            'historical_basis': historical_basis if historical_included else None,
             'source': source,
             'coverage_start': coverage_start,
             'calculation_warnings': calculation_warnings,
@@ -8051,7 +8081,7 @@ def thirteenth_month_pdf(year, rows, verification):
         y -= 16
         pdf.setFont('Helvetica', 7)
         summary = (
-            f'Days worked: {row["days_paid"]} | Absent: {row["absent_days"]} | Late: {row["late_days"]} | '
+            f'HRIS days worked: {row["days_paid"]} | Absent: {row["absent_days"]} | Late: {row["late_days"]} | '
             f'Short-hours days: {row["short_days"]} ({row["hours_short"]:.2f} hrs, PHP {row["short_deduction"]:,.2f} basic reduced)'
         )
         pdf.drawString(50, y, summary)
@@ -8063,6 +8093,13 @@ def thirteenth_month_pdf(year, rows, verification):
             y -= 10
         if row['payroll_basic']:
             pdf.drawString(50, y, f'Saved payroll basic (no attendance): PHP {row["payroll_basic"]:,.2f}')
+            y -= 10
+        if row['historical_basis']:
+            basis = row['historical_basis']
+            pdf.drawString(
+                50, y, f'Pre-HRIS {basis.period_start} to {basis.period_end}: '
+                f'PHP {row["historical_basic"]:,.2f} | {basis.recorded_days} days (review)'
+            )
             y -= 10
         y -= 4
         pdf.setFont('Helvetica', 9)
@@ -8106,14 +8143,21 @@ def thirteenth_month_pdf(year, rows, verification):
 
 
 def thirteenth_month_attendance_summary(row):
-    return [
-        f'Worked: {row["days_paid"]} days | Recorded absent: {row["absent_days"]} | '
+    summary = [
+        f'HRIS worked: {row["days_paid"]} days | Recorded absent: {row["absent_days"]} | '
         f'Late: {row["late_days"]} | Short hours: {row["hours_short"]:.2f}',
         f'Attendance full-rate basic: PHP {row["full_day_pay"]:,.2f} | '
         f'Less short time: PHP {row["short_deduction"]:,.2f}',
         f'Verified payroll basic: PHP {row["payroll_basic"]:,.2f} | '
         f'Holiday premium excluded: PHP {row["holiday_excluded"]:,.2f}',
     ]
+    if row['historical_basis']:
+        basis = row['historical_basis']
+        summary.append(
+            f'Pre-HRIS {basis.period_start} to {basis.period_end}: '
+            f'PHP {row["historical_basic"]:,.2f} | {basis.recorded_days} days (review)'
+        )
+    return summary
 
 
 def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, approved=False):
@@ -8282,6 +8326,53 @@ def thirteenth_month_acknowledgment():
         download_name=f'13th_Month_Acknowledgment_{year}.pdf',
         mimetype='application/pdf',
     )
+
+
+@app.route('/13th-month/pre-hris', methods=['POST'])
+@login_required
+def add_thirteenth_month_pre_hris():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    employee = Employee.query.filter(
+        Employee.id == request.form.get('employee_id', type=int),
+        Employee.is_archived.is_(False),
+        Employee.registration_pending.is_(False),
+        Employee.role.ilike('%staff%'),
+    ).first_or_404()
+    if (employee.company or '').strip().lower() != 'trece-uno':
+        abort(400, 'This source is for Trece-Uno staff only.')
+    basic = request.form.get('basic_pay', '').strip()
+    days = request.form.get('recorded_days', '').strip()
+    if (not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
+            or not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
+            or Decimal(basic) <= 0 or not 0 < Decimal(days) <= 243
+            or Decimal(basic) != Decimal(days) * Decimal('600')
+            or request.form.get('confirmed') != '1'):
+        flash('Pre-HRIS record not saved: basic pay must equal the recorded days times PHP 600; confirm the source.', 'danger')
+        return redirect(url_for('thirteenth_month', year=2026, _anchor='pre-hris'))
+    try:
+        lock_attendance_employee(employee.id)
+        if ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=employee.id, year=2026).first():
+            flash(f'Pre-HRIS record already exists for {employee.full_name()}; no duplicate was added.', 'danger')
+        else:
+            db.session.add(ThirteenthMonthHistoricalBasis(
+                employee_id=employee.id, year=2026,
+                period_start=date(2026, 1, 1), period_end=date(2026, 8, 31),
+                basic_pay=Decimal(basic), recorded_days=Decimal(days),
+                source_reference='Trece-Uno Pre-HRIS 13th Month Pay Computation (Jan-Aug 2026)',
+                review_note='Manual payroll amount confirmed; August day count and Sunday exclusion require review.',
+                recorded_by=current_user.id,
+            ))
+            db.session.commit()
+            flash(f'Pre-HRIS basic pay saved for {employee.full_name()}; day count needs review.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not save Pre-HRIS 13th-month basis for employee %s.', employee.id)
+        abort(500, 'Pre-HRIS record could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='pre-hris'))
 
 
 @app.route('/13th-month')
