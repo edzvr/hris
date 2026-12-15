@@ -9,6 +9,9 @@
     main { max-width:1200px; margin:0 auto; }
     .panel { background:#fff; padding:20px; margin-bottom:18px; border-radius:8px; box-shadow:0 2px 6px rgba(0,0,0,.08); }
     .notice { border-left:5px solid #e5b85c; background:#fff7e3; padding:14px; }
+    .message-danger { border-left:5px solid #a62929; background:#fff0ef; color:#84211d; }
+    .message-success { border-left:5px solid #27834b; background:#eef9f1; }
+    tr:target { outline:3px solid #2879ad; outline-offset:-3px; }
     .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; align-items:end; }
     label { font-weight:700; }
     input, select, textarea { box-sizing:border-box; width:100%; padding:9px; margin-top:6px; font:inherit; }
@@ -34,12 +37,14 @@
 <body>
 <main>
   {% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}<div id="document-feedback">{% endif %}
   {% for category, message in messages %}
-  <p class="panel" role="status">{{ message }}</p>
+  <p class="panel message-{{ category }}" role="{{ 'alert' if category == 'danger' else 'status' }}">{{ message }}</p>
   {% if message == 'HR document archived.' %}
   <script>window.alert({{ ('Successfully archived. Find it under Archived HR Documents below.')|tojson }});</script>
   {% endif %}
   {% endfor %}
+  {% if messages %}</div>{% endif %}
   {% endwith %}
   <section class="panel">
     <h1>{{ 'HR Document Generator' if is_admin else 'My HR Documents' }}</h1>
@@ -55,6 +60,7 @@
   <section class="panel">
     <h2>13th-Month Pay Receipt</h2>
     <p>Create a draft using the current computed amount. For 2026, completed attendance is included through December 15 or today, whichever is earlier; previously approved minimums are preserved. Review later earnings separately. Issuing locks the approved minimum but does not record payment. Sign only after payment is received; incomplete calculations cannot be used.</p>
+    <p>If creation is blocked, review the employee's warnings in the <a href="{{ url_for('thirteenth_month', year=receipt_year) }}">13th-month report</a>.</p>
     <form method="POST" class="grid">
       <input type="hidden" name="action" value="create_thirteenth_receipt">
       <input type="hidden" name="csrf_token" value="{{ hr_document_csrf }}">
@@ -130,7 +136,7 @@
     <div class="table-wrap"><table>
       <tr><th>Date</th><th>Employee</th><th>Type</th><th>Subject</th><th>Status / Signature</th><th>Due/Effective</th><th>Response</th><th>Actions</th></tr>
       {% for document in group.list %}
-      <tr>
+      <tr id="document-{{ document.id }}">
         <td>{{ document.created_at.strftime('%Y-%m-%d') if document.created_at else 'N/A' }}</td>
         <td>{{ document.employee.full_name() }}</td>
         <td>{{ document.document_type }}</td>

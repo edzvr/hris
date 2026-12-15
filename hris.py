@@ -9202,8 +9202,16 @@ def hr_documents():
                 abort(400, 'Select a valid calendar year.')
             row = build_thirteenth_month_rows(year, employee.id, through_date=thirteenth_month_report_end(year))[0]
             if row['calculation_warnings'] or row['projection_error'] or row['offered_amount'] <= 0:
-                flash('Receipt not created: review the 13th-month calculation and its warnings first.', 'danger')
-                return redirect(url_for('hr_documents'))
+                flash(f'Receipt not created for {employee.full_name()}. Review the 13th-month report before creating a receipt.', 'danger')
+                for warning in row['calculation_warnings'][:3]:
+                    flash(warning[:300], 'danger')
+                if len(row['calculation_warnings']) > 3:
+                    flash('Additional warnings are listed in the 13th-month report.', 'danger')
+                if row['projection_error']:
+                    flash('The calculation requires review before a receipt can be created.', 'danger')
+                if row['offered_amount'] <= 0:
+                    flash('The calculated payment is zero; check the employee’s attendance and payroll records.', 'danger')
+                return redirect(url_for('hr_documents', _anchor='document-feedback'))
             document = HRDocument(
                 employee_id=employee.id,
                 document_type='13th Month Receipt',
@@ -9217,7 +9225,7 @@ def hr_documents():
             db.session.add(document)
             db.session.commit()
             flash('Receipt draft created. Review the amount before issuing and signing.', 'success')
-            return redirect(url_for('hr_documents'))
+            return redirect(url_for('hr_documents', _anchor=f'document-{document.id}'))
         if action == 'email_company_pdf':
             if not is_admin:
                 return 'Access denied', 403

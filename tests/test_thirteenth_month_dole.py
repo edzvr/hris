@@ -241,6 +241,9 @@ def test_receipt_is_private_and_contains_computed_amount(payroll_staff, monkeypa
             doc_id = document.id
             assert 'PHP 53.75' in document.body
             assert 'not proof of payment' in document.body
+        assert response.location.endswith(f'#document-{doc_id}')
+        page = client.get('/hr-documents').get_data(as_text=True)
+        assert f'id="document-{doc_id}"' in page
         monkeypatch.setitem(app.view_functions['hr_documents'].__globals__,
                             'email_hr_document_to_company', lambda document: None)
         with client.session_transaction() as session:
@@ -299,8 +302,14 @@ def test_receipt_creation_rejects_incomplete_calculation(payroll_staff):
         response = client.post('/hr-documents', data={
             'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
             'employee_id': payroll_staff, 'year': year,
-        }, follow_redirects=True)
+        })
+        assert response.location.endswith('#document-feedback')
+        response = client.get(response.location)
         assert b'Receipt not created' in response.data
+        assert b'Basic Fallback' in response.data
+        assert b'Cutoff' in response.data and b'no completed attendance' in response.data
+        assert b'The calculated payment is zero' in response.data
+        assert b'13th-month report' in response.data
         with app.app_context():
             assert HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').count() == 0
     finally:
