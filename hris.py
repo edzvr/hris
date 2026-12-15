@@ -8105,9 +8105,12 @@ def thirteenth_month_pdf(year, rows, verification):
     return buffer
 
 
-def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
+def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, approved=False):
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=landscape(letter))
+    qr_bytes = generate_qr_image_bytes(verification['verify_url'])
+    if not qr_bytes:
+        raise RuntimeError('Could not generate the acknowledgment sheet QR code.')
 
     def page_header():
         pdf.setFont('Helvetica-Bold', 13)
@@ -8118,24 +8121,28 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
         pdf.drawString(30, 562, f'Company: {company}')
         period_end = thirteenth_month_report_end(year)
         pdf.drawString(30, 548, f'Period: January 1 - {period_end:%B %d, %Y}')
-        pdf.drawString(300, 548, 'Release date: ______________  Payment method: ______________')
-        pdf.drawString(30, 532, 'Sign only after review and actual receipt of the amount written in Amount Received.')
-        pdf.drawString(30, 519, '* Needs review: recorded basis is incomplete or unverified. Review later earnings separately.')
-        pdf.drawString(30, 506, 'Previously approved minimums are preserved; receipt does not waive any remaining entitlement.')
+        pdf.drawString(300, 548, 'Payment method: ______________  Reference no.: ______________')
+        pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 708, 516, width=54, height=54)
+        pdf.setFont('Helvetica', 8)
+        pdf.drawString(30, 532, 'I acknowledge receipt of the amount written below for my 13th-month pay for the period stated.')
+        pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement.')
+        pdf.drawString(30, 508, '* Needs review. Check the report and any previously approved minimum before release.')
+        pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
+        pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
         pdf.setFont('Helvetica-Bold', 7)
         for x, label in (
             (30, 'No.'), (53, 'Employee'), (195, 'Position'), (280, 'Basic earned'),
-            (365, 'Proposed pay'), (455, 'Amount received'), (555, 'Signature'), (690, 'Date signed'),
+            (365, '13th-month earned'), (455, 'Amount received'), (555, 'Signature'), (690, 'Date signed'),
         ):
-            pdf.drawString(x, 486, label)
-        pdf.line(30, 480, 762, 480)
-        return 480
+            pdf.drawString(x, 468, label)
+        pdf.line(30, 462, 762, 462)
+        return 462
 
     y = page_header()
     for index, row in enumerate(rows, 1):
         names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
         positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
-        height = max(34, 12 * max(len(names), len(positions)) + 12)
+        height = max(42, 12 * max(len(names), len(positions)) + 24)
         if y - height < 85:
             pdf.showPage()
             y = page_header()
@@ -8146,14 +8153,10 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
         for line_no, position in enumerate(positions):
             pdf.drawString(195, y - 15 - line_no * 12, position)
         pdf.drawRightString(350, y - 15, f'PHP {row["basic_pay"]:,.2f}')
-        pdf.drawRightString(444, y - 15, f'PHP {row["offered_amount"]:,.2f}')
-        if row['offered_amount'] > row['thirteenth_month']:
-            pdf.setFont('Helvetica', 6)
-            pdf.drawRightString(
-                444, y - 27,
-                f'Above earned: PHP {row["offered_amount"] - row["thirteenth_month"]:,.2f}',
-            )
-            pdf.setFont('Helvetica', 8)
+        pdf.drawRightString(444, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
+        pdf.setFont('Helvetica', 7)
+        pdf.drawString(455, y - height + 10, 'In words: __________________________')
+        pdf.setFont('Helvetica', 8)
         if row['calculation_warnings']:
             pdf.drawString(447, y - 15, '*')
         y -= height
@@ -8163,9 +8166,9 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, approved=False):
         pdf.showPage()
         y = page_header()
     pdf.setFont('Helvetica-Bold', 8)
-    pdf.drawString(30, y - 18, 'TOTAL APPROVED' if approved else 'TOTAL PROPOSED')
+    pdf.drawString(30, y - 18, 'TOTAL EARNED')
     pdf.drawRightString(350, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
-    pdf.drawRightString(444, y - 18, f'PHP {sum(row["offered_amount"] for row in rows):,.2f}')
+    pdf.drawRightString(444, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
     pdf.setFont('Helvetica', 8)
     pdf.drawString(30, y - 55, 'Prepared by: __________________________  Date: __________')
     pdf.drawString(390, y - 55, 'Approved / released by: __________________________  Date: __________')
@@ -8238,16 +8241,24 @@ def thirteenth_month_acknowledgment():
             for row in rows
         ):
             abort(409, 'The calculation or warnings changed. Reload the report and review them again.')
-    pdf = thirteenth_month_acknowledgment_pdf(year, company, rows, approved=action == 'approve')
-    if action == 'approve':
-        for row in rows:
-            approve_thirteenth_month_minimum(row, year, thirteenth_month_as_of(), current_user.id)
-        try:
-            db.session.commit()
-        except SQLAlchemyError:
-            db.session.rollback()
-            logger.exception('Could not approve group 13th-month minimums for %s.', company)
-            abort(500, 'Approval could not be saved; no signature sheet was issued.')
+    try:
+        label = f'{company[:65]} | {year} | {action.upper()} | {uuid.uuid4().hex[:12]}'
+        verification = build_document_verification(
+            'thirteenth_ack', current_user.id, label,
+            cutoff_start=date(year, 1, 1), cutoff_end=thirteenth_month_report_end(year),
+            commit=False,
+        )
+        pdf = thirteenth_month_acknowledgment_pdf(
+            year, company, rows, verification, approved=action == 'approve'
+        )
+        if action == 'approve':
+            for row in rows:
+                approve_thirteenth_month_minimum(row, year, thirteenth_month_as_of(), current_user.id)
+        db.session.commit()
+    except (SQLAlchemyError, RuntimeError):
+        db.session.rollback()
+        logger.exception('Could not create group 13th-month sheet for %s.', company)
+        abort(500, 'The signature sheet could not be generated; no approval was saved.')
     return send_file(
         pdf,
         as_attachment=True,
@@ -8452,7 +8463,7 @@ def payroll_summary_pdf(company, cutoff_start, cutoff_end, rows, employee_id):
     return buffer.getvalue()
 
 
-def build_document_verification(document_type, employee_id, label, reference_id=None, cutoff_start=None, cutoff_end=None, net_pay=0.0):
+def build_document_verification(document_type, employee_id, label, reference_id=None, cutoff_start=None, cutoff_end=None, net_pay=0.0, commit=True):
     if isinstance(cutoff_start, str):
         try:
             cutoff_start = datetime.strptime(cutoff_start, '%Y-%m-%d').date()
@@ -8492,7 +8503,8 @@ def build_document_verification(document_type, employee_id, label, reference_id=
             verification_hash=verification_hash,
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
 
     if has_request_context():
         verify_url = url_for('verify_document', verification_id=verification_id, _external=True)
@@ -10113,6 +10125,19 @@ def verify_document(verification_id):
     )
     if superseded:
         is_valid = False
+    if record.document_type == 'thirteenth_ack':
+        return render_template_string('''
+            <html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Acknowledgment Sheet Reference</title></head>
+            <body style="font-family:Arial,sans-serif;padding:24px;color:#263238;">
+            <h1>{{ 'HRIS sheet reference found' if is_valid else 'Verification failed' }}</h1>
+            <p><strong>Document ID:</strong> {{ record.document_id }}</p>
+            <p><strong>Reference:</strong> {{ record.document_label }}</p>
+            <p><strong>Period:</strong> {{ record.cutoff_start }} to {{ record.cutoff_end }}</p>
+            <p>This verifies the HRIS reference only. It does not verify the printed content,
+            signatures, or payment. Check the original signed sheet and payment records.</p>
+            </body></html>
+        ''', record=record, is_valid=is_valid), 200 if is_valid else 400
     company_name = payroll_company_name(employee) if employee else 'AUTO-EXPERT AUTO SUPPLY / TRECE-UNO AUTO SUPPLY'
     company_key = str(employee.company or '').lower() if employee else ''
     if company_key.startswith('trece'):

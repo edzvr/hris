@@ -363,20 +363,39 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'Basic Fallback' in text and 'Other Company' not in text
         assert 'PHP 53.75' in text and '* Needs review' in text
         assert 'PREVIEW - NOT FOR SIGNATURE' in text
-        assert 'only after review and actual receipt' in text
+        assert 'I acknowledge receipt' in text and 'only after receiving payment' in text
         assert 'does not waive any remaining entitlement' in text
+        assert 'Proposed pay' not in text and 'Above earned' not in text
+        assert 'In words:' in text and 'Reference no.' in text
         with app.app_context():
+            verification = PayslipVerification.query.filter_by(
+                employee_id=admin_id, document_type='thirteenth_ack'
+            ).one()
+            verification_id = verification.document_id
             fingerprint = build_thirteenth_month_rows(
                 year, payroll_staff, through_date=thirteenth_month_report_end(year)
             )[0]['review_fingerprint']
+        assert len(PdfReader(BytesIO(response.data)).pages[0].images) >= 1
+        verify = client.get(f'/verify-document/{verification_id}')
+        assert verify.status_code == 200 and b'PREVIEW' in verify.data
+        assert b'does not verify the printed content' in verify.data
         approval = {**payload, 'action': 'approve', 'reviewed': '1',
                     f'expected_{payroll_staff}': '53.75', f'review_{payroll_staff}': fingerprint}
         assert client.post('/13th-month/acknowledgment', data={**approval, 'reviewed': ''}).status_code == 400
         assert client.post('/13th-month/acknowledgment', data={
             **approval, f'expected_{payroll_staff}': '100.00',
         }).status_code == 409
+        with monkeypatch.context() as patch:
+            patch.setattr('hris.generate_qr_image_bytes', lambda url: None)
+            assert client.post('/13th-month/acknowledgment', data=approval).status_code == 500
+        with app.app_context():
+            assert ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).count() == 0
+            assert PayslipVerification.query.filter_by(employee_id=admin_id, document_type='thirteenth_ack').count() == 1
         response = client.post('/13th-month/acknowledgment', data=approval)
         assert response.status_code == 200
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'PREVIEW - NOT FOR SIGNATURE' not in text
+        assert 'APPROVED' in text and 'I acknowledge receipt' in text
         with app.app_context():
             saved = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
             assert float(saved.guaranteed_amount) == 53.75 and saved.projected_days == 0
@@ -401,6 +420,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         with app.app_context():
             ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).delete()
             Attendance.query.filter_by(employee_id=other_id).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id, document_type='thirteenth_ack').delete()
             Employee.query.filter(Employee.id.in_([admin_id, other_id])).delete(synchronize_session=False)
             db.session.commit()
 
@@ -411,12 +431,15 @@ def test_group_acknowledgment_paginates_without_losing_staff():
          'basic_pay': 1200, 'thirteenth_month': 100, 'offered_amount': 100, 'calculation_warnings': []}
         for i in range(1, 26)
     ]
-    pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', rows)
+    pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', rows, {
+        'document_id': 'test-sheet', 'verify_url': 'https://example.com/verify',
+    })
     pages = PdfReader(BytesIO(pdf.getvalue())).pages
     text = '\n'.join(page.extract_text() for page in pages)
     assert len(pages) > 1
     assert all(f'Staff Member {i}' in text for i in range(1, 26))
     assert 'PHP 2,500.00' in text and 'Approved / released by' in text
+    assert all(len(page.images) >= 1 for page in pages)
 
 
 def test_december_crossing_cutoff_does_not_count_full_payroll(payroll_staff, monkeypatch):

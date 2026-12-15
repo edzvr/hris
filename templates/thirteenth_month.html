@@ -40,7 +40,7 @@
     {% if is_admin and acknowledgment_groups %}
     <section class="panel">
         <h2>Group Acknowledgment Sheet</h2>
-        <p>Select staff from one company. Everyone signing can see the amounts. Review all warnings before approval; approval locks each amount as a minimum, but does not record payment. Sign only after payment.</p>
+        <p>Select staff from one company. Everyone signing can see the earned amounts. The sheet has a QR for its HRIS reference, not proof of payment or signature. Review all warnings and any approved minimum before approval; approval locks each amount as a minimum, but does not record payment. Write the actual amount received and sign only after payment.</p>
         {% for company, staff_rows in acknowledgment_groups.items() if staff_rows %}
         <form method="post" action="{{ url_for('thirteenth_month_acknowledgment') }}">
             <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
