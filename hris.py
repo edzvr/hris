@@ -8284,19 +8284,23 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
         pdf.drawRightString(762, 484, 'SIL and combined amounts are proposals, not proof of payment.')
         pdf.setFont('Helvetica-Bold', 7)
-        for x, label in (
-            (30, 'No.'), (50, 'Employee'), (175, 'Position'), (240, 'Basic earned'),
-            (305, '13th earned'), (377, 'SIL'), (432, 'Total due'),
-            (510, 'Actual received'), (600, 'Signature'), (710, 'Date'),
-        ):
+        for x, label in ((30, 'No.'), (50, 'Employee'), (175, 'Position'), (710, 'Date')):
             pdf.drawString(x, 468, label)
+        for x, label in (
+            (302, 'Basic earned'), (373, '13th earned'), (429, 'SIL'),
+            (502, 'Total due'), (595, 'Actual received'),
+        ):
+            pdf.drawRightString(x, 468, label)
+        pdf.drawCentredString(654, 468, 'Signature / Printed name')
         pdf.line(30, 462, 762, 462)
         return 462
 
     y = page_header()
     for index, row in enumerate(rows, 1):
-        names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 120) or ['']
-        positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 60) or ['']
+        full_name = row['employee'].full_name()
+        names = [line for _, line in wordSplit(full_name, 115, 'Helvetica', 8)] or ['']
+        positions = [line for _, line in wordSplit(row['employee'].job_description or '-', 60, 'Helvetica', 8)] or ['']
+        signature_names = [line for _, line in wordSplit(full_name, 100, 'Helvetica', 7)] or ['']
         summary = thirteenth_month_attendance_summary(row, compact=True)
         sil = row.get('sil_proposal')
         target = row.get('provisional_target')
@@ -8320,8 +8324,11 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             line for detail in summary
             for line in simpleSplit(detail, 'Helvetica', 7, 390)
         ]
-        words = simpleSplit(f'In words: {peso_amount_in_words(total_due)}', 'Helvetica', 7, 700)
-        height = 12 * max(len(names), len(positions)) + 10 * (len(details) + len(words)) + 15
+        words = simpleSplit(f'In words: {peso_amount_in_words(total_due)}', 'Helvetica', 7, 510)
+        height = max(
+            12 * max(len(names), len(positions)) + 10 * (len(details) + len(words)) + 15,
+            45 + 9 * len(signature_names),
+        )
         if y - height < 85:
             pdf.showPage()
             y = page_header()
@@ -8337,6 +8344,9 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawRightString(429, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
         pdf.drawRightString(502, y - 15, f'PHP {total_due:,.2f}')
         pdf.drawRightString(595, y - 15, f'PHP {total_due:,.2f}')
+        pdf.line(604, y - 28, 704, y - 28)
+        for line_no, name in enumerate(signature_names):
+            pdf.drawCentredString(654, y - 39 - line_no * 9, name)
         pdf.setFont('Helvetica', 7)
         for line_no, detail in enumerate(details):
             pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
@@ -12085,6 +12095,7 @@ from flask import send_file
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from reportlab.lib.utils import ImageReader, simpleSplit
+from reportlab.lib.textsplit import wordSplit
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors

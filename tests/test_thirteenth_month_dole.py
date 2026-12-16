@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from pypdf import PdfReader
+from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from hris import (
     TRECE_WAGE_INCREASE_DATE,
@@ -491,6 +492,38 @@ def test_group_acknowledgment_paginates_without_losing_staff():
     assert all(f'Staff Member {i}' in text for i in range(1, 26))
     assert 'PHP 2,500.00' in text and 'Approved / released by' in text
     assert all(len(page.images) >= 1 for page in pages)
+
+
+def test_group_acknowledgment_aligns_columns_and_prints_signature_name():
+    name = 'Alexandria Monteverde Extraordinarilylongfamilyname'
+    row = {
+        'employee': SimpleNamespace(full_name=lambda: name, job_description='Warehouse Staff'),
+        'basic_pay': 12000, 'thirteenth_month': 1000, 'offered_amount': 1000,
+        'calculation_warnings': [], 'days_paid': 2, 'absent_days': 0, 'late_days': 0,
+        'hours_short': 0, 'full_day_pay': 12000, 'short_deduction': 0, 'payroll_basic': 0,
+        'holiday_excluded': 0, 'historical_basis': None, 'historical_basic': 0,
+    }
+    pdf = thirteenth_month_acknowledgment_pdf(2026, 'Trece-Uno', [row], {
+        'document_id': 'test-sheet', 'verify_url': 'https://example.com/verify',
+    })
+    fragments = []
+
+    def collect(text, _cm, tm, _font, size):
+        if text.strip():
+            fragments.append((text.strip(), tm[4], tm[5], size))
+
+    PdfReader(pdf).pages[0].extract_text(visitor_text=collect)
+    signature = [(text, x, size) for text, x, y, size in fragments if 604 <= x < 704 and 350 < y < 462]
+    assert ''.join(text.replace(' ', '') for text, _, _ in signature) == name.replace(' ', '')
+    assert all(x + stringWidth(text, 'Helvetica', size) <= 704 for text, x, size in signature)
+    headings = {text: (x, size) for text, x, y, size in fragments if y == 468}
+    for label, right_edge in [('Basic earned', 302), ('13th earned', 373), ('SIL', 429),
+                              ('Total due', 502), ('Actual received', 595)]:
+        x, size = headings[label]
+        assert x + stringWidth(label, 'Helvetica-Bold', size) == pytest.approx(right_edge, abs=0.01)
+    for text, x, _, size in fragments:
+        if text.startswith('In words:'):
+            assert x + stringWidth(text, 'Helvetica', size) < 604
 
 
 def test_december_crossing_cutoff_does_not_count_full_payroll(payroll_staff, monkeypatch):
