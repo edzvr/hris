@@ -814,6 +814,7 @@ def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(pa
             session['_user_id'] = str(payroll_staff)
         report = client.get('/13th-month?year=2026')
         assert b'Prior payroll ledger' in report.data and b'193845.00' in report.data
+        assert b'HRIS days worked (after ledger period)' in report.data
         pdf = client.get('/13th-month?year=2026&download=true')
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
         assert 'Prior payroll ledger 2026-01-03 to 2026-12-15: PHP 193,845.00' in text

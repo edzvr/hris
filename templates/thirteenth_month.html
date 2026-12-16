@@ -243,7 +243,7 @@
                 <tr>
                     <td>{{ row.employee.full_name() }}
                         <div><small>
-                            HRIS days worked: <strong>{{ row.days_paid }}</strong> ·
+                            HRIS days worked{% if row.historical_basis %} (after ledger period){% endif %}: <strong>{{ row.days_paid }}</strong> ·
                             Absent: <strong style="color:#c0392b">{{ row.absent_days }}</strong>{% if row.absent_dates %} ({{ row.absent_dates|map('string')|join(', ') }}){% endif %} ·
                             Late: <strong>{{ row.late_days }}</strong> ·
                             Short-hours days: <strong>{{ row.short_days }}</strong> ({{ '%.2f'|format(row.hours_short) }} hrs)
