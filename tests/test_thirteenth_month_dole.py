@@ -406,6 +406,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'In words: Fifty-three pesos and seventy-five centavos' in text
         assert 'PHP 53.75\nPHP 53.75' in text
         assert 'Regenerate if the amount differs' not in text
+        assert 'SIL and combined amounts are proposals, not proof of payment.' not in text
         assert 'SIL' in text and 'Total due' in text and 'Actual received' in text
         assert 'HRIS: 1 days worked | 0 absences recorded | 0 late days' in text
         assert 'HRIS basic before deductions: PHP 645.00' in text

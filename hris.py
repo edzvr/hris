@@ -8282,7 +8282,6 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(30, 520, 'I sign only after receiving payment.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
-        pdf.drawRightString(762, 484, 'SIL and combined amounts are proposals, not proof of payment.')
         pdf.setFont('Helvetica-Bold', 7)
         for x, label in ((30, 'No.'), (50, 'Employee'), (175, 'Position'), (710, 'Date')):
             pdf.drawString(x, 468, label)
