@@ -11,6 +11,7 @@ from hris import (
     app,
     build_thirteenth_month_rows,
     daily_rate_on,
+    peso_amount_in_words,
     record_daily_rate_change,
     seed_trece_minimum_wage_history,
     thirteenth_month_acknowledgment_pdf,
@@ -20,6 +21,17 @@ from hris import (
     thirteenth_month_review_fingerprint,
 )
 from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, db
+
+
+@pytest.mark.parametrize(('amount', 'words'), [
+    ('0.00', 'Zero pesos and zero centavos'),
+    ('1.01', 'One peso and one centavo'),
+    ('16622.57', 'Sixteen thousand six hundred twenty-two pesos and fifty-seven centavos'),
+    ('1000000.00', 'One million pesos and zero centavos'),
+    ('9.995', 'Ten pesos and zero centavos'),
+])
+def test_peso_amount_in_words(amount, words):
+    assert peso_amount_in_words(amount) == words
 
 
 def at(day, hour):
@@ -383,6 +395,9 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'does not waive any remaining entitlement' in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
+        assert 'In words: Fifty-three pesos and seventy-five centavos' in text
+        assert 'PHP 53.75\nPHP 53.75' in text
+        assert 'Regenerate if the amount differs' in text
         assert 'SIL' in text and 'Total due' in text and 'Actual received' in text
         assert 'HRIS: 1 days worked | 0 absences recorded | 0 late days' in text
         assert 'HRIS basic before deductions: PHP 645.00' in text
@@ -428,6 +443,11 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         with app.app_context():
             row = build_thirteenth_month_rows(year, payroll_staff)[0]
             assert row['thirteenth_month'] == 107.50 and row['offered_amount'] == 967.50
+        preview = client.post('/13th-month/acknowledgment', data=payload)
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(preview.data)).pages)
+        assert 'PHP 967.50\nPHP 967.50' in text
+        assert 'In words: Nine hundred sixty-seven pesos and fifty centavos' in text
+        with app.app_context():
             db.session.add(Payroll(
                 employee_id=payroll_staff, cutoff_start=date(2026, 2, 7),
                 cutoff_end=date(2026, 2, 13), is_paid=True, payslip_snapshot=saved_earnings(12000),
@@ -738,6 +758,7 @@ def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_sta
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Pending 13th-month target: PHP 1,000.00' in text
         assert 'Including pending targets plus SIL: PHP 1,000.00 (not approved)' in text
+        assert 'In words: One thousand pesos and zero centavos' in text
         assert '! Pending target, not approved' in text
         assert text.count('PHP 1,000.00') >= 4
         assert client.post('/13th-month/acknowledgment', data={
@@ -829,6 +850,8 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
         assert 'SIL proposals: PHP 3,225.00 | 13th-month plus SIL: PHP 3,278.75' in text
         assert 'Total due' in text and 'Actual received' in text
         assert text.count('PHP 3,225.00') >= 2 and text.count('PHP 3,278.75') >= 2
+        assert 'PHP 3,278.75\nPHP 3,278.75' in text
+        assert 'In words: Three thousand two hundred seventy-eight pesos and seventy-five centavos' in text
         assert client.post('/hr-documents', data={
             'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
             'employee_id': payroll_staff, 'year': 2026,

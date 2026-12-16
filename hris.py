@@ -8222,6 +8222,43 @@ def thirteenth_month_attendance_summary(row, compact=False):
     return summary
 
 
+def peso_amount_in_words(amount):
+    amount = Decimal(str(amount))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError('Amount must be a non-negative finite peso amount.')
+    amount = amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    ones = ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+            'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
+            'seventeen', 'eighteen', 'nineteen')
+    tens = ('', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety')
+
+    def under_thousand(number):
+        parts = []
+        if number >= 100:
+            parts.append(ones[number // 100] + ' hundred')
+            number %= 100
+        if number >= 20:
+            parts.append(tens[number // 10] + ('-' + ones[number % 10] if number % 10 else ''))
+        elif number:
+            parts.append(ones[number])
+        return ' '.join(parts)
+
+    pesos = int(amount)
+    centavos = int((amount - pesos) * 100)
+    remaining = pesos
+    parts = []
+    for scale in ('', 'thousand', 'million', 'billion', 'trillion', 'quadrillion'):
+        remaining, group = divmod(remaining, 1000)
+        if group:
+            parts.append(' '.join(part for part in (under_thousand(group), scale) if part))
+    if remaining:
+        raise ValueError('Peso amount is too large to express in words.')
+    peso_words = ' '.join(reversed(parts)) if parts else 'zero'
+    centavo_words = under_thousand(centavos) if centavos else 'zero'
+    return (f'{peso_words.capitalize()} {"peso" if pesos == 1 else "pesos"} and '
+            f'{centavo_words} {"centavo" if centavos == 1 else "centavos"}')
+
+
 def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, approved=False):
     buffer = io.BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=landscape(letter))
@@ -8242,7 +8279,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 708, 516, width=54, height=54)
         pdf.setFont('Helvetica', 8)
         pdf.drawString(30, 532, 'I acknowledge receipt of the amount below for the stated period and that the computation was explained to me.')
-        pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement.')
+        pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement. Regenerate if the amount differs.')
         pdf.drawString(30, 508, '* Needs review. ! Pending target, not approved. Check amounts before release.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
@@ -8265,6 +8302,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         sil = row.get('sil_proposal')
         target = row.get('provisional_target')
         sil_amount = row.get('sil_amount', Decimal('0.00'))
+        total_due = max(Decimal(str(row['offered_amount'])), target.target_amount) if target else Decimal(str(row['offered_amount']))
+        total_due = (total_due + sil_amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if sil:
             sil_label = 'Unpaid used SIL leave pay' if sil.kind == 'unpaid_leave' else 'Unused SIL conversion'
             summary.append(
@@ -8282,7 +8321,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             line for detail in summary
             for line in simpleSplit(detail, 'Helvetica', 7, 390)
         ]
-        height = 12 * max(len(names), len(positions)) + 10 * len(details) + 15
+        words = simpleSplit(f'In words: {peso_amount_in_words(total_due)}', 'Helvetica', 7, 700)
+        height = 12 * max(len(names), len(positions)) + 10 * (len(details) + len(words)) + 15
         if y - height < 85:
             pdf.showPage()
             y = page_header()
@@ -8292,19 +8332,20 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             pdf.drawString(50, y - 15 - line_no * 12, name)
         for line_no, position in enumerate(positions):
             pdf.drawString(175, y - 15 - line_no * 12, position)
-        total_due = max(Decimal(str(row['offered_amount'])), target.target_amount) if target else Decimal(str(row['offered_amount']))
-        total_due += sil_amount
         pdf.setFont('Helvetica', 7)
         pdf.drawRightString(302, y - 15, f'PHP {row["basic_pay"]:,.2f}')
         pdf.drawRightString(373, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
         pdf.drawRightString(429, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
         pdf.drawRightString(502, y - 15, f'PHP {total_due:,.2f}')
+        pdf.drawRightString(595, y - 15, f'PHP {total_due:,.2f}')
         if target:
             pdf.drawString(503, y - 15, '!')
+            pdf.drawString(596, y - 15, '!')
         pdf.setFont('Helvetica', 7)
         for line_no, detail in enumerate(details):
             pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
-        pdf.drawString(510, y - height + 10, 'In words: __________________________')
+        for line_no, line in enumerate(words):
+            pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * (len(details) + line_no), line)
         pdf.setFont('Helvetica', 8)
         if row['calculation_warnings']:
             pdf.drawString(30, y - 25, '*')
@@ -8324,6 +8365,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     pdf.drawRightString(429, y - 18, f'PHP {total_sil:,.2f}')
     if not any(row.get('provisional_target') for row in rows):
         pdf.drawRightString(502, y - 18, f'PHP {total_proposed:,.2f}')
+        pdf.drawRightString(595, y - 18, f'PHP {total_proposed:,.2f}')
     pdf.drawString(30, y - 32, f'SIL proposals: PHP {total_sil:,.2f} | 13th-month plus SIL: PHP {total_proposed:,.2f} (proposed)')
     if any(row.get('provisional_target') for row in rows):
         target_total = sum((
@@ -8332,6 +8374,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             for row in rows
         ), Decimal('0.00')) + total_sil
         pdf.drawRightString(502, y - 18, f'PHP {target_total:,.2f}!')
+        pdf.drawRightString(595, y - 18, f'PHP {target_total:,.2f}!')
         pdf.drawString(30, y - 44, f'Including pending targets plus SIL: PHP {target_total:,.2f} (not approved)')
     pdf.setFont('Helvetica', 8)
     pdf.drawString(30, y - 75, 'Prepared by: __________________________  Date: __________')
