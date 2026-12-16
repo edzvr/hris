@@ -204,3 +204,19 @@ def test_historical_source_type_migration_preserves_existing_pre_hris_records():
         assert connection.exec_driver_sql(
             'SELECT source_type FROM thirteenth_month_historical_basis WHERE id = 1'
         ).scalar_one() == 'pre_hris'
+
+
+def test_commitment_revision_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'a0b1c2d3e4f5_commitment_revisions.py'
+    )
+    spec = importlib.util.spec_from_file_location('commitment_revisions_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_commitment_revisions' in sa.inspect(connection).get_table_names()

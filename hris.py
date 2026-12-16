@@ -331,6 +331,7 @@ from models import (
     Bulletin,
     Payroll,
     ThirteenthMonthCommitment,
+    ThirteenthMonthCommitmentRevision,
     ThirteenthMonthHistoricalBasis,
     ThirteenthMonthHistoricalRevision,
     ThirteenthMonthProvisionalTarget,
@@ -7784,7 +7785,8 @@ def thirteenth_month_review_fingerprint(row):
     values = [
         row['employee'].id, row['basic_pay'], row['thirteenth_month'],
         row['offered_amount'], row['projected_days'], row['projected_rate'],
-        commitment.id if commitment else None, row['calculation_warnings'],
+        commitment.id if commitment else None,
+        str(commitment.guaranteed_amount) if commitment else None, row['calculation_warnings'],
         row['period_end'].isoformat(),
         row['historical_basic'],
         sil.id if sil else None,
@@ -8415,7 +8417,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     return buffer
 
 
-def approve_thirteenth_month_minimum(row, year, as_of, approved_by):
+def approve_thirteenth_month_minimum(row, year, as_of, approved_by, document_id=None):
     if row['commitment'] is None:
         db.session.add(ThirteenthMonthCommitment(
             employee_id=row['employee'].id,
@@ -8427,6 +8429,30 @@ def approve_thirteenth_month_minimum(row, year, as_of, approved_by):
             as_of=as_of,
             approved_by=approved_by,
         ))
+    elif document_id and Decimal(str(row['offered_amount'])) > row['commitment'].guaranteed_amount:
+        commitment = row['commitment']
+        previous = {
+            'guaranteed_amount': str(commitment.guaranteed_amount),
+            'earned_basic_at_approval': str(commitment.earned_basic_at_approval),
+            'projected_days': commitment.projected_days,
+            'projected_daily_rate': str(commitment.projected_daily_rate),
+            'as_of': commitment.as_of.isoformat(),
+            'approved_by': commitment.approved_by,
+            'approved_at': commitment.approved_at.isoformat(),
+        }
+        db.session.add(ThirteenthMonthCommitmentRevision(
+            commitment_id=commitment.id, previous_values=json.dumps(previous),
+            new_amount=Decimal(str(row['offered_amount'])),
+            review_warnings=json.dumps(row['calculation_warnings']),
+            document_id=document_id, approved_by=approved_by,
+        ))
+        commitment.guaranteed_amount = Decimal(str(row['offered_amount']))
+        commitment.earned_basic_at_approval = Decimal(str(row['basic_pay']))
+        commitment.projected_days = row['projected_days']
+        commitment.projected_daily_rate = Decimal(str(row['projected_rate']))
+        commitment.as_of = as_of
+        commitment.approved_by = approved_by
+        commitment.approved_at = datetime.utcnow()
 
 
 @app.route('/13th-month/acknowledgment', methods=['POST'])
@@ -8493,7 +8519,9 @@ def thirteenth_month_acknowledgment():
         )
         if action == 'approve':
             for row in rows:
-                approve_thirteenth_month_minimum(row, year, thirteenth_month_as_of(), current_user.id)
+                approve_thirteenth_month_minimum(
+                    row, year, thirteenth_month_as_of(), current_user.id, verification['document_id']
+                )
         db.session.commit()
     except (SQLAlchemyError, RuntimeError):
         db.session.rollback()
@@ -8571,8 +8599,14 @@ def correct_thirteenth_month_pre_hris(basis_id):
     note = request.form.get('review_note', '').strip()
     reason = request.form.get('reason', '').strip()
     version = request.form.get('expected_revision', type=int)
-    max_days = (basis.period_end - basis.period_start).days + 1
-    if (not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
+    try:
+        end = (date.fromisoformat(request.form.get('period_end', basis.period_end.isoformat()))
+               if basis.source_type == 'payroll_ledger' else basis.period_end)
+    except ValueError:
+        abort(400, 'Enter a valid ledger end date.')
+    max_days = (end - basis.period_start).days + 1
+    if (not basis.period_start <= end <= thirteenth_month_report_end(2026)
+            or not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
             or not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
             or Decimal(basic) <= 0 or not 0 < Decimal(days) <= max_days
             or (basis.source_type == 'pre_hris' and Decimal(basic) != Decimal(days) * Decimal('600'))
@@ -8590,12 +8624,14 @@ def correct_thirteenth_month_pre_hris(basis_id):
 
         def snapshot():
             return json.dumps({
+                'period_start': basis.period_start.isoformat(), 'period_end': basis.period_end.isoformat(),
                 'basic_pay': str(basis.basic_pay), 'recorded_days': str(basis.recorded_days),
                 'source_reference': basis.source_reference, 'review_note': basis.review_note,
                 'recorded_by': basis.recorded_by, 'recorded_at': basis.recorded_at.isoformat(),
             }, sort_keys=True)
 
         previous = snapshot()
+        basis.period_end = end
         basis.basic_pay = Decimal(basic)
         basis.recorded_days = Decimal(days)
         basis.source_reference = source

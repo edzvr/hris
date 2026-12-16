@@ -118,18 +118,19 @@
             <form method="post" action="{{ url_for('correct_thirteenth_month_pre_hris', basis_id=basis.id) }}" class="actions">
                 <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
                 <input type="hidden" name="expected_revision" value="{{ revisions[0].id if revisions else 0 }}">
+                <label>Ledger end <input type="date" name="period_end" min="{{ basis.period_start }}" max="2026-12-15" value="{{ basis.period_end }}" required></label>
                 <label>Basic pay (PHP) <input type="number" name="basic_pay" min="0.01" max="999999999.99" step="0.01" value="{{ basis.basic_pay }}" required></label>
-                <label>Recorded days <input type="number" name="recorded_days" min="0.01" max="{{ (basis.period_end - basis.period_start).days + 1 }}" step="0.01" value="{{ basis.recorded_days }}" required></label>
+                <label>Recorded days <input type="number" name="recorded_days" min="0.01" max="365" step="0.01" value="{{ basis.recorded_days }}" required></label>
                 <label>Source <input type="text" name="source_reference" maxlength="200" value="{{ basis.source_reference }}" required></label>
                 <label>Review note <input type="text" name="review_note" maxlength="300" value="{{ basis.review_note }}" required></label>
                 <label>Reason for correction <input type="text" name="reason" maxlength="300" required></label>
-                <label><input type="checkbox" name="confirmed" value="1" required> I reviewed the corrected source and values.</label>
+                <label><input type="checkbox" name="confirmed" value="1" required> I reviewed the corrected source and values; HRIS earnings through the ledger end are replaced.</label>
                 <button class="btn" type="submit">Save Audited Correction</button>
             </form>
             {% for revision in revisions %}
             <p>Corrected by {{ revision.actor }} at {{ revision.at }} (UTC): {{ revision.reason }}<br>
-                Previous: PHP {{ revision.previous.basic_pay }}, {{ revision.previous.recorded_days }} days; {{ revision.previous.source_reference }}; {{ revision.previous.review_note }}<br>
-                Corrected: PHP {{ revision.corrected.basic_pay }}, {{ revision.corrected.recorded_days }} days; {{ revision.corrected.source_reference }}; {{ revision.corrected.review_note }}</p>
+                Previous: {% if revision.previous.period_end %}through {{ revision.previous.period_end }}, {% endif %}PHP {{ revision.previous.basic_pay }}, {{ revision.previous.recorded_days }} days; {{ revision.previous.source_reference }}; {{ revision.previous.review_note }}<br>
+                Corrected: {% if revision.corrected.period_end %}through {{ revision.corrected.period_end }}, {% endif %}PHP {{ revision.corrected.basic_pay }}, {{ revision.corrected.recorded_days }} days; {{ revision.corrected.source_reference }}; {{ revision.corrected.review_note }}</p>
             {% endfor %}
         </details>
         {% endfor %}
@@ -204,7 +205,7 @@
     {% if is_admin and acknowledgment_groups %}
     <section class="panel">
         <h2>Group Acknowledgment Sheet</h2>
-        <p>Select staff from one company. The sheet shows SIL proposals and combined totals separately from earned 13th-month pay. Review SIL eligibility, prior payments, warnings and approved minimums before release. Approval locks only the 13th-month minimum; it does not record payment or deduct SIL credits. Pending targets must be resolved before approval. Sign only after payment.</p>
+        <p>Select staff from one company. The sheet shows SIL proposals and combined totals separately from earned 13th-month pay. Review SIL eligibility, prior payments, warnings and approved minimums before release. Approval locks the 13th-month minimum, increasing an existing minimum when the selected amount is higher; it does not record payment or deduct SIL credits. Pending targets must be resolved before approval. Sign only after payment.</p>
         {% for company, staff_rows in acknowledgment_groups.items() if staff_rows %}
         <form method="post" action="{{ url_for('thirteenth_month_acknowledgment') }}" class="group-acknowledgment-form">
             <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">

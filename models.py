@@ -668,6 +668,19 @@ class ThirteenthMonthCommitment(db.Model):
     approved_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ThirteenthMonthCommitmentRevision(db.Model):
+    __tablename__ = "thirteenth_month_commitment_revisions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    commitment_id = db.Column(db.Integer, db.ForeignKey("thirteenth_month_commitments.id"), nullable=False)
+    previous_values = db.Column(db.Text, nullable=False)
+    new_amount = db.Column(db.Numeric(12, 2), nullable=False)
+    review_warnings = db.Column(db.Text, nullable=False)
+    document_id = db.Column(db.String(32), nullable=False)
+    approved_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    approved_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ThirteenthMonthHistoricalBasis(db.Model):
     __tablename__ = "thirteenth_month_historical_basis"
     __table_args__ = (db.UniqueConstraint("employee_id", "year"),)

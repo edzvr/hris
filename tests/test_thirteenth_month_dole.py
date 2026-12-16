@@ -21,7 +21,7 @@ from hris import (
     thirteenth_month_receipt_body,
     thirteenth_month_review_fingerprint,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthCommitmentRevision, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
 
 
 @pytest.mark.parametrize(('amount', 'words'), [
@@ -463,11 +463,26 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
                 cutoff_end=date(2026, 2, 13), is_paid=True, payslip_snapshot=saved_earnings(12000),
             ))
             db.session.commit()
-            row = build_thirteenth_month_rows(year, payroll_staff)[0]
+            row = build_thirteenth_month_rows(year, payroll_staff, through_date=thirteenth_month_report_end(year))[0]
             assert row['thirteenth_month'] == row['offered_amount'] == 1107.50
             assert float(ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).one().guaranteed_amount) == 967.50
+            fingerprint = row['review_fingerprint']
+        increase = {**approval, f'expected_{payroll_staff}': '1107.50',
+                    f'review_{payroll_staff}': fingerprint}
+        assert client.post('/13th-month/acknowledgment', data=increase).status_code == 200
+        with app.app_context():
+            saved = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
+            revision = ThirteenthMonthCommitmentRevision.query.filter_by(commitment_id=saved.id).one()
+            assert float(saved.guaranteed_amount) == 1107.50
+            assert json.loads(revision.previous_values)['guaranteed_amount'] == '967.50'
+            assert float(revision.new_amount) == 1107.50 and revision.approved_by == admin_id
+            assert revision.document_id and json.loads(revision.review_warnings) == row['calculation_warnings']
+        assert client.post('/13th-month/acknowledgment', data=increase).status_code == 409
     finally:
         with app.app_context():
+            commitment = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).first()
+            if commitment:
+                ThirteenthMonthCommitmentRevision.query.filter_by(commitment_id=commitment.id).delete()
             ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).delete()
             Attendance.query.filter_by(employee_id=other_id).delete()
             PayslipVerification.query.filter_by(employee_id=admin_id, document_type='thirteenth_ack').delete()
@@ -780,20 +795,28 @@ def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(pa
             assert any('crosses the Prior payroll ledger boundary' in item for item in row['calculation_warnings'])
             assert ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).count() == 2
         correction = {
-            'csrf_token': 'token', 'expected_revision': '0', 'basic_pay': '183132.50',
-            'recorded_days': '246.50', 'source_reference': 'Verified payroll ledger',
+            'csrf_token': 'token', 'expected_revision': '0', 'basic_pay': '193845.00',
+            'recorded_days': '284.50', 'period_end': '2026-12-15', 'source_reference': 'Verified payroll ledger',
             'review_note': 'Later cutoffs reviewed separately', 'reason': 'Clarify note', 'confirmed': '1',
         }
+        assert client.post(f'/13th-month/pre-hris/{basis_id}/correct', data={
+            **correction, 'period_end': '2027-01-01',
+        }).status_code == 400
         assert client.post(f'/13th-month/pre-hris/{basis_id}/correct', data=correction).status_code == 302
         with app.app_context():
-            assert ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis_id).count() == 1
+            revision = ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis_id).one()
+            assert json.loads(revision.previous_values)['period_end'] == '2026-10-31'
+            assert json.loads(revision.corrected_values)['period_end'] == '2026-12-15'
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['basic_pay'] == 193845 and row['thirteenth_month'] == 16153.75
+        assert client.post(f'/13th-month/pre-hris/{basis_id}/correct', data=correction).status_code == 409
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
         report = client.get('/13th-month?year=2026')
-        assert b'Prior payroll ledger' in report.data and b'183132.50' in report.data
+        assert b'Prior payroll ledger' in report.data and b'193845.00' in report.data
         pdf = client.get('/13th-month?year=2026&download=true')
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
-        assert 'Prior payroll ledger 2026-01-03 to 2026-10-31: PHP 183,132.50' in text
+        assert 'Prior payroll ledger 2026-01-03 to 2026-12-15: PHP 193,845.00' in text
     finally:
         with app.app_context():
             basis = ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).first()
