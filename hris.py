@@ -335,6 +335,7 @@ from models import (
     ThirteenthMonthHistoricalRevision,
     ThirteenthMonthProvisionalTarget,
     ThirteenthMonthSILProposal,
+    ThirteenthMonthChristmasBonus,
     EmployeeLiability,
     MedicalAssistanceRequest,
     MedicalAssistanceDocument,
@@ -7775,6 +7776,7 @@ def thirteenth_month_review_fingerprint(row):
     commitment = row['commitment']
     sil = row.get('sil_proposal')
     target = row.get('provisional_target')
+    bonus = row.get('christmas_bonus')
     values = [
         row['employee'].id, row['basic_pay'], row['thirteenth_month'],
         row['offered_amount'], row['projected_days'], row['projected_rate'],
@@ -7784,6 +7786,8 @@ def thirteenth_month_review_fingerprint(row):
         sil.id if sil else None,
         target.id if target else None,
     ]
+    if bonus:
+        values.append(bonus.id)
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -7815,6 +7819,12 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         sil_query = sil_query.filter_by(employee_id=employee_id)
     for proposal in sil_query.order_by(ThirteenthMonthSILProposal.id.desc()).all():
         sil_proposals.setdefault(proposal.employee_id, proposal)
+    bonuses = {}
+    bonus_query = ThirteenthMonthChristmasBonus.query.filter_by(year=year)
+    if employee_id is not None:
+        bonus_query = bonus_query.filter_by(employee_id=employee_id)
+    for bonus in bonus_query.order_by(ThirteenthMonthChristmasBonus.id.desc()).all():
+        bonuses.setdefault(bonus.employee_id, bonus)
     targets = {}
     target_query = ThirteenthMonthProvisionalTarget.query.filter_by(year=year)
     if employee_id is not None:
@@ -8030,6 +8040,8 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'historical_basic': round(historical_basic, 2),
             'historical_basis': historical_basis if historical_included else None,
             'sil_proposal': sil_proposals.get(employee.id),
+            'christmas_bonus': bonuses.get(employee.id),
+            'bonus_amount': bonuses[employee.id].amount if employee.id in bonuses else Decimal('0.00'),
             'target_revision': targets.get(employee.id),
             'provisional_target': (
                 targets[employee.id] if employee.id in targets and targets[employee.id].is_pending else None
@@ -8057,6 +8069,9 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'holiday_days': holiday_days,
             'holiday_excluded': round(holiday_excluded, 2),
         })
+        rows[-1]['combined_amount'] = (
+            Decimal(str(offered_amount)) + rows[-1]['sil_amount'] + rows[-1]['bonus_amount']
+        )
         rows[-1]['review_fingerprint'] = thirteenth_month_review_fingerprint(rows[-1])
     return rows
 
@@ -8283,29 +8298,30 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
         pdf.setFont('Helvetica-Bold', 7)
-        for x, label in ((30, 'No.'), (50, 'Employee'), (175, 'Position'), (710, 'Date')):
+        for x, label in ((30, 'No.'), (50, 'Employee'), (160, 'Position'), (710, 'Date')):
             pdf.drawString(x, 468, label)
         for x, label in (
-            (302, 'Basic earned'), (373, '13th earned'), (429, 'SIL'),
-            (502, 'Total due'), (595, 'Actual received'),
+            (263, 'Basic earned'), (326, '13th earned'), (380, 'SIL'),
+            (440, 'Xmas bonus'), (507, 'Total due'), (575, 'Actual received'),
         ):
             pdf.drawRightString(x, 468, label)
-        pdf.drawCentredString(654, 468, 'Signature / Printed name')
+        pdf.drawCentredString(637, 468, 'Signature / Printed name')
         pdf.line(30, 462, 762, 462)
         return 462
 
     y = page_header()
     for index, row in enumerate(rows, 1):
         full_name = row['employee'].full_name()
-        names = [line for _, line in wordSplit(full_name, 115, 'Helvetica', 8)] or ['']
-        positions = [line for _, line in wordSplit(row['employee'].job_description or '-', 60, 'Helvetica', 8)] or ['']
+        names = [line for _, line in wordSplit(full_name, 105, 'Helvetica', 8)] or ['']
+        positions = [line for _, line in wordSplit(row['employee'].job_description or '-', 45, 'Helvetica', 8)] or ['']
         signature_names = [line for _, line in wordSplit(full_name, 100, 'Helvetica', 7)] or ['']
         summary = thirteenth_month_attendance_summary(row, compact=True)
         sil = row.get('sil_proposal')
         target = row.get('provisional_target')
         sil_amount = row.get('sil_amount', Decimal('0.00'))
+        bonus_amount = row.get('bonus_amount', Decimal('0.00'))
         total_due = max(Decimal(str(row['offered_amount'])), target.target_amount) if target else Decimal(str(row['offered_amount']))
-        total_due = (total_due + sil_amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        total_due = (total_due + sil_amount + bonus_amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if sil:
             sil_label = 'Unpaid used SIL leave pay' if sil.kind == 'unpaid_leave' else 'Unused SIL conversion'
             summary.append(
@@ -8313,11 +8329,13 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             )
             total = Decimal(str(row['offered_amount'])) + sil_amount
             summary.append(f'13th-month amount: PHP {row["offered_amount"]:,.2f} + SIL = PHP {total:,.2f} (proposed)')
+        if bonus_amount:
+            summary.append(f'Christmas bonus: PHP {bonus_amount:,.2f} (separate from 13th-month pay)')
         if target:
-            total = max(target.target_amount, Decimal(str(row['offered_amount']))) + sil_amount
+            total = max(target.target_amount, Decimal(str(row['offered_amount']))) + sil_amount + bonus_amount
             summary.append(
                 f'Pending 13th-month target: PHP {target.target_amount:,.2f} | '
-                f'Target plus SIL: PHP {total:,.2f} (not approved)'
+                f'Target plus SIL{" and bonus" if bonus_amount else ""}: PHP {total:,.2f} (not approved)'
             )
         details = [
             line for detail in summary
@@ -8336,16 +8354,17 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         for line_no, name in enumerate(names):
             pdf.drawString(50, y - 15 - line_no * 12, name)
         for line_no, position in enumerate(positions):
-            pdf.drawString(175, y - 15 - line_no * 12, position)
+            pdf.drawString(160, y - 15 - line_no * 12, position)
         pdf.setFont('Helvetica', 7)
-        pdf.drawRightString(302, y - 15, f'PHP {row["basic_pay"]:,.2f}')
-        pdf.drawRightString(373, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
-        pdf.drawRightString(429, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
-        pdf.drawRightString(502, y - 15, f'PHP {total_due:,.2f}')
-        pdf.drawRightString(595, y - 15, f'PHP {total_due:,.2f}')
-        pdf.line(604, y - 28, 704, y - 28)
+        pdf.drawRightString(263, y - 15, f'PHP {row["basic_pay"]:,.2f}')
+        pdf.drawRightString(326, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
+        pdf.drawRightString(380, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
+        pdf.drawRightString(440, y - 15, f'PHP {bonus_amount:,.2f}' if bonus_amount else '-')
+        pdf.drawRightString(507, y - 15, f'PHP {total_due:,.2f}')
+        pdf.drawRightString(575, y - 15, f'PHP {total_due:,.2f}')
+        pdf.line(587, y - 28, 687, y - 28)
         for line_no, name in enumerate(signature_names):
-            pdf.drawCentredString(654, y - 39 - line_no * 9, name)
+            pdf.drawCentredString(637, y - 39 - line_no * 9, name)
         pdf.setFont('Helvetica', 7)
         for line_no, detail in enumerate(details):
             pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
@@ -8360,24 +8379,26 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     pdf.setFont('Helvetica-Bold', 8)
     pdf.drawString(30, y - 18, 'TOTALS')
     pdf.setFont('Helvetica-Bold', 7)
-    pdf.drawRightString(302, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
-    pdf.drawRightString(373, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
+    pdf.drawRightString(263, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
+    pdf.drawRightString(326, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
     total_sil = sum((row.get('sil_amount', Decimal('0.00')) for row in rows), Decimal('0.00'))
-    total_proposed = sum((Decimal(str(row['offered_amount'])) for row in rows), Decimal('0.00')) + total_sil
-    pdf.drawRightString(429, y - 18, f'PHP {total_sil:,.2f}')
+    total_bonus = sum((row.get('bonus_amount', Decimal('0.00')) for row in rows), Decimal('0.00'))
+    total_proposed = sum((Decimal(str(row['offered_amount'])) for row in rows), Decimal('0.00')) + total_sil + total_bonus
+    pdf.drawRightString(380, y - 18, f'PHP {total_sil:,.2f}')
+    pdf.drawRightString(440, y - 18, f'PHP {total_bonus:,.2f}')
     if not any(row.get('provisional_target') for row in rows):
-        pdf.drawRightString(502, y - 18, f'PHP {total_proposed:,.2f}')
-        pdf.drawRightString(595, y - 18, f'PHP {total_proposed:,.2f}')
-    pdf.drawString(30, y - 32, f'SIL proposals: PHP {total_sil:,.2f} | 13th-month plus SIL: PHP {total_proposed:,.2f} (proposed)')
+        pdf.drawRightString(507, y - 18, f'PHP {total_proposed:,.2f}')
+        pdf.drawRightString(575, y - 18, f'PHP {total_proposed:,.2f}')
+    pdf.drawString(30, y - 32, f'SIL proposals: PHP {total_sil:,.2f} | 13th-month plus SIL{" and bonus" if total_bonus else ""}: PHP {total_proposed:,.2f} (proposed)')
     if any(row.get('provisional_target') for row in rows):
         target_total = sum((
             max(Decimal(str(row['offered_amount'])), row['provisional_target'].target_amount)
             if row.get('provisional_target') else Decimal(str(row['offered_amount']))
             for row in rows
-        ), Decimal('0.00')) + total_sil
-        pdf.drawRightString(502, y - 18, f'PHP {target_total:,.2f}')
-        pdf.drawRightString(595, y - 18, f'PHP {target_total:,.2f}')
-        pdf.drawString(30, y - 44, f'Including pending targets plus SIL: PHP {target_total:,.2f} (not approved)')
+        ), Decimal('0.00')) + total_sil + total_bonus
+        pdf.drawRightString(507, y - 18, f'PHP {target_total:,.2f}')
+        pdf.drawRightString(575, y - 18, f'PHP {target_total:,.2f}')
+        pdf.drawString(30, y - 44, f'Including pending targets plus SIL{" and bonus" if total_bonus else ""}: PHP {target_total:,.2f} (not approved)')
     pdf.setFont('Helvetica', 8)
     pdf.drawString(30, y - 75, 'Prepared by: __________________________  Date: __________')
     pdf.drawString(390, y - 75, 'Approved / released by: __________________________  Date: __________')
@@ -8672,6 +8693,56 @@ def save_thirteenth_month_sil_proposal():
         logger.exception('Could not save SIL proposal for employee %s.', employee.id)
         abort(500, 'SIL proposal could not be saved.')
     return redirect(url_for('thirteenth_month', year=2026, _anchor='sil-proposal'))
+
+
+@app.route('/13th-month/christmas-bonus', methods=['POST'])
+@login_required
+def save_thirteenth_month_christmas_bonus():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    selected_values = request.form.getlist('employee_id')
+    amount = request.form.get('amount', '').strip()
+    if (not selected_values or any(len(value) > 10 or not value.isascii() or not value.isdigit()
+                                   for value in selected_values)
+            or not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', amount)
+            or request.form.get('confirmed') != '1'):
+        abort(400, 'Select staff, an amount and confirmation.')
+    selected = {int(value) for value in selected_values}
+    if len(selected) != len(selected_values):
+        abort(400, 'Select each staff member only once.')
+    try:
+        for employee_id in sorted(selected):
+            employee = db.session.get(Employee, employee_id)
+            if not employee:
+                abort(400, 'A selected staff member no longer exists.')
+            lock_attendance_employee(employee_id)
+        db.session.expire_all()
+        employees = Employee.query.filter(
+            Employee.id.in_(selected), Employee.is_archived.is_(False),
+            Employee.registration_pending.is_(False), Employee.role.ilike('%staff%'),
+        ).all()
+        if len(employees) != len(selected):
+            abort(409, 'Staff selection changed. Reload and review it again.')
+        for employee in employees:
+            latest = (ThirteenthMonthChristmasBonus.query.filter_by(employee_id=employee.id, year=2026)
+                      .order_by(ThirteenthMonthChristmasBonus.id.desc()).first())
+            version = request.form.get(f'expected_bonus_{employee.id}', type=int)
+            if version is None or version != (latest.id if latest else 0):
+                abort(409, 'A Christmas bonus changed. Reload and review it again.')
+        for employee in employees:
+            db.session.add(ThirteenthMonthChristmasBonus(
+                employee_id=employee.id, year=2026, amount=Decimal(amount), recorded_by=current_user.id,
+            ))
+        db.session.commit()
+        flash('Christmas bonus proposals saved. No payment was recorded.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not save Christmas bonus proposals.')
+        abort(500, 'Christmas bonus proposals could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='christmas-bonus'))
 
 
 @app.route('/13th-month')
@@ -9598,6 +9669,7 @@ def medical_assistance_no_cache(response):
 def thirteenth_month_receipt_body(employee, year, row):
     attendance_summary = '\n'.join(thirteenth_month_attendance_summary(row))
     sil = row.get('sil_proposal')
+    bonus_amount = row.get('bonus_amount', Decimal('0.00'))
     sil_details = ''
     receipt_kind = '13th-month pay'
     if sil:
@@ -9607,10 +9679,19 @@ def thirteenth_month_receipt_body(employee, year, row):
         sil_details = (
             f'13th-month proposed / approved minimum: PHP {row["offered_amount"]:,.2f}\n'
             f'{sil_label}: {sil.days} days x PHP {sil.daily_rate:,.2f} = PHP {sil_amount:,.2f}\n'
-            f'Proposed total (13th-month plus SIL): PHP {combined:,.2f}\n'
+            f'{"Subtotal" if bonus_amount else "Proposed total"} (13th-month plus SIL): PHP {combined:,.2f}\n'
             'The SIL amount above is separate from the 13th-month basic salary computation.\n'
         )
         receipt_kind = '13th-month pay and SIL'
+    bonus_details = ''
+    if bonus_amount:
+        combined = Decimal(str(row['offered_amount'])) + row.get('sil_amount', Decimal('0.00')) + bonus_amount
+        bonus_details = (
+            f'Christmas bonus: PHP {bonus_amount:,.2f}\n'
+            f'Proposed total (13th-month{" plus SIL" if sil else ""} plus Christmas bonus): PHP {combined:,.2f}\n'
+            'The Christmas bonus is separate from the 13th-month basic salary computation.\n'
+        )
+        receipt_kind += ' and Christmas bonus'
     return (
         f'Employee: {employee.full_name()}\n'
         f'Position: {employee.job_description or "Not specified"}\n'
@@ -9619,6 +9700,7 @@ def thirteenth_month_receipt_body(employee, year, row):
         f'Net basic salary earned: PHP {row["basic_pay"]:,.2f}\n'
         f'13th-month earned (net basic / 12): PHP {row["thirteenth_month"]:,.2f}\n'
         f'{sil_details}'
+        f'{bonus_details}'
         'Recorded absences are not deducted again. Overtime, holiday premiums and '
         'non-basic allowances are excluded.\n\n'
         'Amount received (figures): PHP ____________________\n'

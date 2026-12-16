@@ -131,6 +131,25 @@
     </section>
     {% endif %}
 
+    {% if is_admin and year == 2026 %}
+    <section class="panel" id="christmas-bonus">
+        <h2>Christmas Bonus Proposals</h2>
+        <p>Select only the staff receiving the amount entered. The bonus is separate from 13th-month pay; saving does not record payment. Enter zero to remove a proposal.</p>
+        <form method="post" action="{{ url_for('save_thirteenth_month_christmas_bonus') }}">
+            <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+            {% for row in rows if not row.employee.is_archived and not row.employee.registration_pending %}
+            <input type="hidden" name="expected_bonus_{{ row.employee.id }}" value="{{ row.christmas_bonus.id if row.christmas_bonus else 0 }}">
+            <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
+                {{ row.employee.full_name() }} ({{ row.employee.company or 'No company' }}){% if row.christmas_bonus %} — current bonus PHP {{ '%.2f'|format(row.bonus_amount) }}{% endif %}
+            </label>
+            {% endfor %}
+            <label>Bonus per selected staff (PHP) <input name="amount" type="number" min="0" max="999999999.99" step="0.01" required></label>
+            <label><input name="confirmed" type="checkbox" value="1" required> I reviewed the selected staff and amount; this does not record payment.</label>
+            <button class="btn" type="submit">Save Christmas Bonus Proposals</button>
+        </form>
+    </section>
+    {% endif %}
+
     {% if is_admin and acknowledgment_groups %}
     <section class="panel">
         <h2>Group Acknowledgment Sheet</h2>
@@ -146,7 +165,7 @@
             <input type="hidden" name="expected_{{ row.employee.id }}" value="{{ '%.2f'|format(row.offered_amount) }}">
             <input type="hidden" name="review_{{ row.employee.id }}" value="{{ row.review_fingerprint }}">
             <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
-                {{ row.employee.full_name() }} — 13th-month PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.sil_proposal %} + SIL PHP {{ '%.2f'|format(row.sil_amount) }} = PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }} (proposed){% endif %}{% if row.provisional_target %} · Pending target PHP {{ '%.2f'|format(row.provisional_target.target_amount) }} (not approved){% endif %}{% if row.commitment %} (includes approved minimum){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
+                {{ row.employee.full_name() }} — 13th-month PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.sil_proposal %} + SIL PHP {{ '%.2f'|format(row.sil_amount) }}{% endif %}{% if row.bonus_amount %} + Christmas bonus PHP {{ '%.2f'|format(row.bonus_amount) }}{% endif %}{% if row.sil_proposal or row.bonus_amount %} = PHP {{ '%.2f'|format(row.combined_amount) }} (proposed){% endif %}{% if row.provisional_target %} · Pending target PHP {{ '%.2f'|format(row.provisional_target.target_amount) }} (not approved){% endif %}{% if row.commitment %} (includes approved minimum){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
             </label>
             {% endfor %}
             <label style="display:block"><input type="checkbox" name="reviewed" value="1"> I reviewed the selected staff amounts and warnings and approve their minimum payments.</label>
@@ -183,6 +202,7 @@
                             {% if row.historical_basis %}<br><strong>Pre-HRIS manual payroll ({{ row.historical_basis.period_start }} to {{ row.historical_basis.period_end }}): PHP {{ '%.2f'|format(row.historical_basic) }}</strong> · {{ row.historical_basis.recorded_days }} days from source (needs review){% endif %}
                             {% if row.provisional_target %}<br><strong>Provisional target: PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}</strong> · Difference from earned: PHP {{ '%.2f'|format(row.provisional_adjustment) }}. Not approved or included in report totals. {{ row.provisional_target.note }}{% endif %}
                             {% if row.sil_proposal %}<br><strong>SIL proposal ({{ 'unpaid used leave' if row.sil_proposal.kind == 'unpaid_leave' else 'unused leave conversion' }}): {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
+                            {% if row.bonus_amount %}<br><strong>Christmas bonus: PHP {{ '%.2f'|format(row.bonus_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.<br>Proposed total (13th-month + SIL + Christmas bonus): PHP {{ '%.2f'|format(row.combined_amount) }}.{% if row.provisional_target %}<br>Including pending target, SIL and bonus: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float + row.bonus_amount|float) }} (not approved).{% endif %}{% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>

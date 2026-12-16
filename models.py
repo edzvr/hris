@@ -724,6 +724,17 @@ class ThirteenthMonthSILProposal(db.Model):
     recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ThirteenthMonthChristmasBonus(db.Model):
+    __tablename__ = "thirteenth_month_christmas_bonuses"
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
 class EmployeeLiability(db.Model):
     __tablename__ = "employee_liabilities"
 

@@ -167,3 +167,20 @@ def test_sil_proposal_kind_migration_preserves_existing_conversion():
         assert connection.exec_driver_sql(
             'SELECT kind FROM thirteenth_month_sil_proposals WHERE id = 1'
         ).scalar_one() == 'cash_conversion'
+
+
+def test_christmas_bonus_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f8a9b0c1d2e3_add_christmas_bonus_proposals.py'
+    )
+    spec = importlib.util.spec_from_file_location('christmas_bonus_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_christmas_bonuses' in sa.inspect(connection).get_table_names()

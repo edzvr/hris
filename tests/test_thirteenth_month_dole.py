@@ -21,7 +21,7 @@ from hris import (
     thirteenth_month_receipt_body,
     thirteenth_month_review_fingerprint,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
 
 
 @pytest.mark.parametrize(('amount', 'words'), [
@@ -514,17 +514,17 @@ def test_group_acknowledgment_aligns_columns_and_prints_signature_name():
             fragments.append((text.strip(), tm[4], tm[5], size))
 
     PdfReader(pdf).pages[0].extract_text(visitor_text=collect)
-    signature = [(text, x, size) for text, x, y, size in fragments if 604 <= x < 704 and 350 < y < 462]
+    signature = [(text, x, size) for text, x, y, size in fragments if 587 <= x < 687 and 350 < y < 462]
     assert ''.join(text.replace(' ', '') for text, _, _ in signature) == name.replace(' ', '')
-    assert all(x + stringWidth(text, 'Helvetica', size) <= 704 for text, x, size in signature)
+    assert all(x + stringWidth(text, 'Helvetica', size) <= 687 for text, x, size in signature)
     headings = {text: (x, size) for text, x, y, size in fragments if y == 468}
-    for label, right_edge in [('Basic earned', 302), ('13th earned', 373), ('SIL', 429),
-                              ('Total due', 502), ('Actual received', 595)]:
+    for label, right_edge in [('Basic earned', 263), ('13th earned', 326), ('SIL', 380),
+                              ('Xmas bonus', 440), ('Total due', 507), ('Actual received', 575)]:
         x, size = headings[label]
         assert x + stringWidth(label, 'Helvetica-Bold', size) == pytest.approx(right_edge, abs=0.01)
     for text, x, _, size in fragments:
         if text.startswith('In words:'):
-            assert x + stringWidth(text, 'Helvetica', size) < 604
+            assert x + stringWidth(text, 'Helvetica', size) < 587
 
 
 def test_december_crossing_cutoff_does_not_count_full_payroll(payroll_staff, monkeypatch):
@@ -835,6 +835,103 @@ def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_sta
             ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
             PayslipVerification.query.filter_by(employee_id=admin_id).delete()
             PayslipVerification.query.filter_by(employee_id=payroll_staff).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
+def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        admin = Employee(first_name='Bonus', last_name='Admin', role='admin')
+        excluded = Employee(first_name='Excluded', last_name='Staff', role='staff', company='Auto Expert')
+        second = Employee(first_name='Other', last_name='Staff', role='staff', company='Auto Expert')
+        db.session.add_all([admin, excluded, second, attended(payroll_staff, date(2026, 9, 7))])
+        db.session.commit()
+        admin_id, excluded_id, second_id = admin.id, excluded.id, second.id
+        before = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+        old_fingerprint = before['review_fingerprint']
+    client = app.test_client()
+    payload = {
+        'employee_id': str(payroll_staff), 'amount': '3000.00',
+        f'expected_bonus_{payroll_staff}': '0', 'confirmed': '1', 'csrf_token': 'token',
+    }
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post('/13th-month/christmas-bonus', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post('/13th-month/christmas-bonus', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/christmas-bonus', data={**payload, 'amount': '-1'}).status_code == 400
+        assert client.post('/13th-month/christmas-bonus', data=payload).status_code == 302
+        assert client.post('/13th-month/christmas-bonus', data=payload).status_code == 409
+        with app.app_context():
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert row['basic_pay'] == 645 and row['thirteenth_month'] == 53.75
+            assert row['bonus_amount'] == 3000 and row['combined_amount'] == 3053.75
+            assert row['review_fingerprint'] != old_fingerprint
+            assert not ThirteenthMonthChristmasBonus.query.filter_by(employee_id=excluded_id).count()
+            body = thirteenth_month_receipt_body(row['employee'], 2026, row)
+            assert 'Christmas bonus: PHP 3,000.00' in body
+            assert 'Proposed total (13th-month plus Christmas bonus): PHP 3,053.75' in body
+        group = {'year': 2026, 'company': 'Trece-Uno', 'employee_id': str(payroll_staff),
+                 'csrf_token': 'token', 'action': 'preview'}
+        response = client.post('/13th-month/acknowledgment', data=group)
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'Xmas bonus' in text and 'Christmas bonus: PHP 3,000.00' in text
+        assert 'PHP 3,053.75\nPHP 3,053.75' in text
+        assert 'In words: Three thousand fifty-three pesos and seventy-five centavos' in text
+        assert client.post('/13th-month/acknowledgment', data={
+            **group, 'action': 'approve', 'reviewed': '1',
+            f'expected_{payroll_staff}': '53.75', f'review_{payroll_staff}': old_fingerprint,
+        }).status_code == 409
+        with app.app_context():
+            prior_year = build_thirteenth_month_rows(2025, payroll_staff)[0]
+            assert prior_year['bonus_amount'] == 0
+            db.session.add(ThirteenthMonthSILProposal(
+                employee_id=payroll_staff, year=2026, days=5, daily_rate=645,
+                kind='cash_conversion', note='Test proposal', recorded_by=admin_id,
+            ))
+            db.session.add(ThirteenthMonthProvisionalTarget(
+                employee_id=payroll_staff, year=2026, target_amount=1000,
+                is_pending=True, note='Test target', recorded_by=admin_id,
+            ))
+            db.session.commit()
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            body = thirteenth_month_receipt_body(row['employee'], 2026, row)
+            assert 'Proposed total (13th-month plus SIL plus Christmas bonus): PHP 6,278.75' in body
+        response = client.post('/13th-month/acknowledgment', data=group)
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'Target plus SIL and bonus: PHP 7,225.00 (not approved)' in text
+        assert 'Including pending targets plus SIL and bonus: PHP 7,225.00 (not approved)' in text
+        assert 'PHP 7,225.00\nPHP 7,225.00' in text
+        with app.app_context():
+            revision_id = ThirteenthMonthChristmasBonus.query.filter_by(employee_id=payroll_staff).one().id
+        batch = {
+            **payload, 'employee_id': [str(payroll_staff), str(second_id)], 'amount': '1000',
+            f'expected_bonus_{payroll_staff}': str(revision_id), f'expected_bonus_{second_id}': '1',
+        }
+        assert client.post('/13th-month/christmas-bonus', data=batch).status_code == 409
+        with app.app_context():
+            assert not ThirteenthMonthChristmasBonus.query.filter_by(employee_id=second_id).count()
+        assert client.post('/13th-month/christmas-bonus', data={
+            **batch, f'expected_bonus_{second_id}': '0',
+        }).status_code == 302
+        with app.app_context():
+            assert ThirteenthMonthChristmasBonus.query.filter_by(employee_id=payroll_staff).count() == 2
+            assert ThirteenthMonthChristmasBonus.query.filter_by(employee_id=second_id).one().amount == 1000
+            assert not ThirteenthMonthChristmasBonus.query.filter_by(employee_id=excluded_id).count()
+    finally:
+        with app.app_context():
+            ThirteenthMonthChristmasBonus.query.filter_by(employee_id=payroll_staff).delete()
+            ThirteenthMonthChristmasBonus.query.filter_by(employee_id=second_id).delete()
+            ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff).delete()
+            ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            db.session.delete(db.session.get(Employee, excluded_id))
+            db.session.delete(db.session.get(Employee, second_id))
             db.session.delete(db.session.get(Employee, admin_id))
             db.session.commit()
 
