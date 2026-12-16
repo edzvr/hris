@@ -718,6 +718,7 @@ class ThirteenthMonthSILProposal(db.Model):
     year = db.Column(db.Integer, nullable=False)
     days = db.Column(db.Numeric(6, 2), nullable=False)
     daily_rate = db.Column(db.Numeric(12, 2), nullable=False)
+    kind = db.Column(db.String(24), nullable=False, default="cash_conversion")
     note = db.Column(db.String(300), nullable=False)
     recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
     recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

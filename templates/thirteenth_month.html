@@ -109,7 +109,7 @@
 
     {% if is_admin and year == 2026 %}
     <section class="panel" id="sil-proposal">
-        <h2>Individual SIL Cash Conversion</h2>
+        <h2>Individual SIL Payment Proposal</h2>
         <p>Enter each person's days and rate after checking eligibility and previous payments. This proposal is separate from 13th-month basic pay. Saving does not record payment or deduct leave credits; SIL appears only on the individual receipt, not the group sheet.</p>
         {% for row in rows if not row.employee.is_archived and not row.employee.registration_pending %}
         <details>
@@ -119,6 +119,7 @@
                 <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
                 <input type="hidden" name="employee_id" value="{{ row.employee.id }}">
                 <input type="hidden" name="expected_revision" value="{{ row.sil_proposal.id if row.sil_proposal else 0 }}">
+                <label>Type <select name="kind"><option value="cash_conversion">Unused SIL cash conversion</option><option value="unpaid_leave">Unpaid used SIL leave pay</option></select></label>
                 <label>Days <input type="number" name="days" min="0.01" max="365" step="0.01" required></label>
                 <label>Daily rate (PHP) <input type="number" name="daily_rate" min="0.01" max="999999999.99" step="0.01" required></label>
                 <label>Review note <input type="text" name="note" maxlength="300" required></label>
@@ -180,7 +181,7 @@
                             {% if row.payroll_basic %}<br>Saved payroll basic (no attendance): PHP {{ '%.2f'|format(row.payroll_basic) }}{% endif %}
                             {% if row.historical_basis %}<br><strong>Pre-HRIS manual payroll ({{ row.historical_basis.period_start }} to {{ row.historical_basis.period_end }}): PHP {{ '%.2f'|format(row.historical_basic) }}</strong> · {{ row.historical_basis.recorded_days }} days from source (needs review){% endif %}
                             {% if row.provisional_target %}<br><strong>Provisional target: PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}</strong> · Difference from earned: PHP {{ '%.2f'|format(row.provisional_adjustment) }}. Not approved or included in report totals. {{ row.provisional_target.note }}{% endif %}
-                            {% if row.sil_proposal %}<br><strong>SIL proposal: {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
+                            {% if row.sil_proposal %}<br><strong>SIL proposal ({{ 'unpaid used leave' if row.sil_proposal.kind == 'unpaid_leave' else 'unused leave conversion' }}): {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>

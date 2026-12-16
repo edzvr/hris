@@ -147,3 +147,23 @@ def test_thirteenth_month_sil_proposal_migration_is_idempotent():
             migration.upgrade()
             migration.upgrade()
         assert 'thirteenth_month_sil_proposals' in sa.inspect(connection).get_table_names()
+
+
+def test_sil_proposal_kind_migration_preserves_existing_conversion():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f7a8b9c0d1e2_add_sil_proposal_kind.py'
+    )
+    spec = importlib.util.spec_from_file_location('sil_proposal_kind_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE thirteenth_month_sil_proposals (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('INSERT INTO thirteenth_month_sil_proposals (id) VALUES (1)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            'SELECT kind FROM thirteenth_month_sil_proposals WHERE id = 1'
+        ).scalar_one() == 'cash_conversion'

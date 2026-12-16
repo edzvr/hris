@@ -797,7 +797,7 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
             assert 'SIL cash conversion: 5.00 days x PHP 645.00 = PHP 3,225.00' in body
             assert 'Proposed total (13th-month plus SIL): PHP 3,278.75' in body
         html = client.get('/13th-month?year=2026').get_data(as_text=True)
-        assert 'SIL proposal:' in html and '3225.00' in html and '3278.75' in html
+        assert 'SIL proposal (unused leave conversion)' in html and '3225.00' in html and '3278.75' in html
         assert client.post('/hr-documents', data={
             'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
             'employee_id': payroll_staff, 'year': 2026,
@@ -805,8 +805,12 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
         with app.app_context():
             doc_id = HRDocument.query.filter_by(employee_id=payroll_staff, document_type='13th Month Receipt').one().id
         assert client.post('/13th-month/sil-proposal', data={
-            **payload, 'expected_revision': str(proposal_id), 'days': '4',
+            **payload, 'expected_revision': str(proposal_id), 'days': '4', 'kind': 'unpaid_leave',
         }).status_code == 302
+        with app.app_context():
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            body = thirteenth_month_receipt_body(db.session.get(Employee, payroll_staff), 2026, row)
+            assert 'Unpaid SIL leave pay: 4.00 days x PHP 645.00 = PHP 2,580.00' in body
         response = client.post('/hr-documents', data={
             'action': 'issue', 'csrf_token': 'receipt-token', 'document_id': doc_id,
         })

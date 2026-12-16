@@ -8525,11 +8525,13 @@ def save_thirteenth_month_sil_proposal():
     ).first_or_404()
     days = request.form.get('days', '').strip()
     rate = request.form.get('daily_rate', '').strip()
+    kind = request.form.get('kind', 'cash_conversion')
     note = request.form.get('note', '').strip()
     version = request.form.get('expected_revision', type=int)
     if (not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
             or not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', rate)
             or not 0 < Decimal(days) <= 365 or Decimal(rate) <= 0
+            or kind not in ('cash_conversion', 'unpaid_leave')
             or not 0 < len(note) <= 300 or version is None or version < 0
             or request.form.get('confirmed') != '1'):
         abort(400, 'SIL days, rate, review note and confirmation are required.')
@@ -8543,7 +8545,7 @@ def save_thirteenth_month_sil_proposal():
             abort(409, 'This SIL proposal has changed. Reload and review it before saving.')
         db.session.add(ThirteenthMonthSILProposal(
             employee_id=employee.id, year=2026, days=Decimal(days),
-            daily_rate=Decimal(rate), note=note, recorded_by=current_user.id,
+            daily_rate=Decimal(rate), kind=kind, note=note, recorded_by=current_user.id,
         ))
         db.session.commit()
         flash('SIL proposal saved. No payment or leave-credit adjustment was recorded.', 'success')
@@ -9492,13 +9494,14 @@ def thirteenth_month_receipt_body(employee, year, row):
     if sil:
         sil_amount = (sil.days * sil.daily_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         combined = Decimal(str(row['offered_amount'])) + sil_amount
+        sil_label = 'Unpaid SIL leave pay' if sil.kind == 'unpaid_leave' else 'SIL cash conversion'
         sil_details = (
             f'13th-month proposed / approved minimum: PHP {row["offered_amount"]:,.2f}\n'
-            f'SIL cash conversion: {sil.days} days x PHP {sil.daily_rate:,.2f} = PHP {sil_amount:,.2f}\n'
+            f'{sil_label}: {sil.days} days x PHP {sil.daily_rate:,.2f} = PHP {sil_amount:,.2f}\n'
             f'Proposed total (13th-month plus SIL): PHP {combined:,.2f}\n'
-            'SIL conversion is separate from the 13th-month basic salary computation.\n'
+            'The SIL amount above is separate from the 13th-month basic salary computation.\n'
         )
-        receipt_kind = '13th-month pay and SIL cash conversion'
+        receipt_kind = '13th-month pay and SIL'
     return (
         f'Employee: {employee.full_name()}\n'
         f'Position: {employee.job_description or "Not specified"}\n'
