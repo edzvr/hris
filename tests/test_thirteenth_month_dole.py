@@ -381,8 +381,9 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'does not waive any remaining entitlement' in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
-        assert 'HRIS worked: 1 days | Recorded absent: 0 | Late: 0' in text
-        assert 'Attendance full-rate basic: PHP 645.00' in text
+        assert 'HRIS: 1 days worked | 0 absences recorded | 0 late days' in text
+        assert 'HRIS basic before deductions: PHP 645.00' in text
+        assert 'Verified payroll basic: PHP 0.00' not in text
         with app.app_context():
             verification = PayslipVerification.query.filter_by(
                 employee_id=admin_id, document_type='thirteenth_ack'

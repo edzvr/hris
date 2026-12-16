@@ -8188,7 +8188,23 @@ def thirteenth_month_pdf(year, rows, verification):
     return buffer
 
 
-def thirteenth_month_attendance_summary(row):
+def thirteenth_month_attendance_summary(row, compact=False):
+    if compact:
+        summary = [
+            f'HRIS: {row["days_paid"]} days worked | {row["absent_days"]} absences recorded | '
+            f'{row["late_days"]} late days | {row["hours_short"]:.2f} short hours',
+            f'HRIS basic before deductions: PHP {row["full_day_pay"]:,.2f} | '
+            f'Less late/short time: PHP {row["short_deduction"]:,.2f}',
+        ]
+        if row['payroll_basic']:
+            summary.append(f'Additional verified payroll basic: PHP {row["payroll_basic"]:,.2f}')
+        if row['historical_basis']:
+            basis = row['historical_basis']
+            summary.append(
+                f'Pre-HRIS basic ({basis.period_start} to {basis.period_end}): '
+                f'PHP {row["historical_basic"]:,.2f} (needs review)'
+            )
+        return summary
     summary = [
         f'HRIS worked: {row["days_paid"]} days | Recorded absent: {row["absent_days"]} | '
         f'Late: {row["late_days"]} | Short hours: {row["hours_short"]:.2f}',
@@ -8244,7 +8260,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     for index, row in enumerate(rows, 1):
         names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
         positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
-        summary = thirteenth_month_attendance_summary(row)
+        summary = thirteenth_month_attendance_summary(row, compact=True)
         sil = row.get('sil_proposal')
         target = row.get('provisional_target')
         sil_amount = row.get('sil_amount', Decimal('0.00'))
