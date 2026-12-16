@@ -387,6 +387,12 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         }).status_code == 400
         response = client.post('/13th-month/acknowledgment', data=payload)
         assert response.status_code == 200 and response.mimetype == 'application/pdf'
+        assert f'13th_Month_Acknowledgment_Trece-Uno_{year}_preview_DL_' in response.headers['Content-Disposition']
+        other_preview = client.post('/13th-month/acknowledgment', data={
+            **payload, 'company': 'Auto Expert', 'employee_id': str(other_id),
+        })
+        assert other_preview.status_code == 200
+        assert f'13th_Month_Acknowledgment_Auto_Expert_{year}_preview_DL_' in other_preview.headers['Content-Disposition']
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Basic Fallback' in text and 'Other Company' not in text
         assert 'PHP 53.75' in text and '* Needs review' in text
@@ -405,7 +411,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         with app.app_context():
             verification = PayslipVerification.query.filter_by(
                 employee_id=admin_id, document_type='thirteenth_ack'
-            ).one()
+            ).order_by(PayslipVerification.id).first()
             verification_id = verification.document_id
             fingerprint = build_thirteenth_month_rows(
                 year, payroll_staff, through_date=thirteenth_month_report_end(year)
@@ -425,9 +431,10 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
             assert client.post('/13th-month/acknowledgment', data=approval).status_code == 500
         with app.app_context():
             assert ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).count() == 0
-            assert PayslipVerification.query.filter_by(employee_id=admin_id, document_type='thirteenth_ack').count() == 1
+            assert PayslipVerification.query.filter_by(employee_id=admin_id, document_type='thirteenth_ack').count() == 2
         response = client.post('/13th-month/acknowledgment', data=approval)
         assert response.status_code == 200
+        assert f'13th_Month_Acknowledgment_Trece-Uno_{year}_approve_DL_' in response.headers['Content-Disposition']
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'PREVIEW - NOT FOR SIGNATURE' not in text
         assert 'APPROVED' in text and 'I acknowledge receipt' in text

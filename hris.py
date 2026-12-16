@@ -8471,7 +8471,7 @@ def thirteenth_month_acknowledgment():
     return send_file(
         pdf,
         as_attachment=True,
-        download_name=f'13th_Month_Acknowledgment_{year}.pdf',
+        download_name=secure_filename(f'13th_Month_Acknowledgment_{company}_{year}_{action}.pdf'),
         mimetype='application/pdf',
     )
 
