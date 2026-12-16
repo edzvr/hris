@@ -811,6 +811,7 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
             row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
             body = thirteenth_month_receipt_body(db.session.get(Employee, payroll_staff), 2026, row)
             assert 'Unpaid SIL leave pay: 4.00 days x PHP 645.00 = PHP 2,580.00' in body
+        assert '<option value="unpaid_leave" selected>' in client.get('/13th-month?year=2026').get_data(as_text=True)
         response = client.post('/hr-documents', data={
             'action': 'issue', 'csrf_token': 'receipt-token', 'document_id': doc_id,
         })
