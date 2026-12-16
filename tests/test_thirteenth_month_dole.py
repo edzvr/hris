@@ -364,6 +364,8 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         report = client.get(f'/13th-month?year={year}')
         assert report.status_code == 200
         assert b'Group Acknowledgment Sheet' in report.data and b'Needs review' in report.data
+        assert b'Select all Trece-Uno staff' in report.data
+        assert b'Select all Auto Expert staff' in report.data
         assert client.post('/13th-month/acknowledgment', data={**payload, 'csrf_token': 'bad'}).status_code == 400
         assert client.post('/13th-month/acknowledgment', data={
             **payload, 'employee_id': [str(payroll_staff), str(other_id)],
@@ -381,6 +383,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert 'does not waive any remaining entitlement' in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
+        assert 'SIL' in text and 'Total due' in text and 'Actual received' in text
         assert 'HRIS: 1 days worked | 0 absences recorded | 0 late days' in text
         assert 'HRIS basic before deductions: PHP 645.00' in text
         assert 'Verified payroll basic: PHP 0.00' not in text
@@ -735,6 +738,8 @@ def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_sta
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Pending 13th-month target: PHP 1,000.00' in text
         assert 'Including pending targets plus SIL: PHP 1,000.00 (not approved)' in text
+        assert '! Pending target, not approved' in text
+        assert text.count('PHP 1,000.00') >= 4
         assert client.post('/13th-month/acknowledgment', data={
             **group_payload, 'action': 'approve', 'reviewed': '1',
             f'expected_{payroll_staff}': f'{offered:.2f}', f'review_{payroll_staff}': after['review_fingerprint'],
@@ -822,6 +827,8 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
         assert 'Unused SIL conversion: 5.00 days x PHP 645.00 = PHP 3,225.00' in text
         assert '13th-month amount: PHP 53.75 + SIL = PHP 3,278.75 (proposed)' in text
         assert 'SIL proposals: PHP 3,225.00 | 13th-month plus SIL: PHP 3,278.75' in text
+        assert 'Total due' in text and 'Actual received' in text
+        assert text.count('PHP 3,225.00') >= 2 and text.count('PHP 3,278.75') >= 2
         assert client.post('/hr-documents', data={
             'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
             'employee_id': payroll_staff, 'year': 2026,

@@ -136,11 +136,12 @@
         <h2>Group Acknowledgment Sheet</h2>
         <p>Select staff from one company. The sheet shows SIL proposals and combined totals separately from earned 13th-month pay. Review SIL eligibility, prior payments, warnings and approved minimums before release. Approval locks only the 13th-month minimum; it does not record payment or deduct SIL credits. Pending targets must be resolved before approval. Sign only after payment.</p>
         {% for company, staff_rows in acknowledgment_groups.items() if staff_rows %}
-        <form method="post" action="{{ url_for('thirteenth_month_acknowledgment') }}">
+        <form method="post" action="{{ url_for('thirteenth_month_acknowledgment') }}" class="group-acknowledgment-form">
             <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
             <input type="hidden" name="year" value="{{ year }}">
             <input type="hidden" name="company" value="{{ company }}">
             <h3>{{ company }}</h3>
+            <label style="display:block"><input type="checkbox" class="select-all-staff"> Select all {{ company }} staff</label>
             {% for row in staff_rows %}
             <input type="hidden" name="expected_{{ row.employee.id }}" value="{{ '%.2f'|format(row.offered_amount) }}">
             <input type="hidden" name="review_{{ row.employee.id }}" value="{{ row.review_fingerprint }}">
@@ -208,5 +209,22 @@
 
     <p><a href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
 </main>
+<script>
+document.querySelectorAll('.group-acknowledgment-form').forEach(function (form) {
+    const selectAll = form.querySelector('.select-all-staff');
+    const staff = Array.from(form.querySelectorAll('input[name="employee_id"]'));
+    selectAll.addEventListener('change', function () {
+        staff.forEach(function (checkbox) { checkbox.checked = selectAll.checked; });
+        selectAll.indeterminate = false;
+    });
+    staff.forEach(function (checkbox) {
+        checkbox.addEventListener('change', function () {
+            const selected = staff.filter(function (item) { return item.checked; }).length;
+            selectAll.checked = selected === staff.length;
+            selectAll.indeterminate = selected > 0 && selected < staff.length;
+        });
+    });
+});
+</script>
 </body>
 </html>

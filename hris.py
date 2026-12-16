@@ -8243,14 +8243,15 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.setFont('Helvetica', 8)
         pdf.drawString(30, 532, 'I acknowledge receipt of the amount below for the stated period and that the computation was explained to me.')
         pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement.')
-        pdf.drawString(30, 508, '* Needs review. Check the report and any previously approved minimum before release.')
+        pdf.drawString(30, 508, '* Needs review. ! Pending target, not approved. Check amounts before release.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
         pdf.drawRightString(762, 484, 'SIL and combined amounts are proposals, not proof of payment.')
         pdf.setFont('Helvetica-Bold', 7)
         for x, label in (
-            (30, 'No.'), (53, 'Employee'), (195, 'Position'), (280, 'Basic earned'),
-            (365, '13th-month earned'), (455, 'Amount received'), (555, 'Signature'), (690, 'Date signed'),
+            (30, 'No.'), (50, 'Employee'), (175, 'Position'), (240, 'Basic earned'),
+            (305, '13th earned'), (377, 'SIL'), (432, 'Total due'),
+            (510, 'Actual received'), (600, 'Signature'), (710, 'Date'),
         ):
             pdf.drawString(x, 468, label)
         pdf.line(30, 462, 762, 462)
@@ -8258,8 +8259,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
 
     y = page_header()
     for index, row in enumerate(rows, 1):
-        names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
-        positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
+        names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 120) or ['']
+        positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 60) or ['']
         summary = thirteenth_month_attendance_summary(row, compact=True)
         sil = row.get('sil_proposal')
         target = row.get('provisional_target')
@@ -8288,18 +8289,25 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.setFont('Helvetica', 8)
         pdf.drawString(30, y - 15, str(index))
         for line_no, name in enumerate(names):
-            pdf.drawString(53, y - 15 - line_no * 12, name)
+            pdf.drawString(50, y - 15 - line_no * 12, name)
         for line_no, position in enumerate(positions):
-            pdf.drawString(195, y - 15 - line_no * 12, position)
-        pdf.drawRightString(350, y - 15, f'PHP {row["basic_pay"]:,.2f}')
-        pdf.drawRightString(444, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
+            pdf.drawString(175, y - 15 - line_no * 12, position)
+        total_due = max(Decimal(str(row['offered_amount'])), target.target_amount) if target else Decimal(str(row['offered_amount']))
+        total_due += sil_amount
+        pdf.setFont('Helvetica', 7)
+        pdf.drawRightString(302, y - 15, f'PHP {row["basic_pay"]:,.2f}')
+        pdf.drawRightString(373, y - 15, f'PHP {row["thirteenth_month"]:,.2f}')
+        pdf.drawRightString(429, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
+        pdf.drawRightString(502, y - 15, f'PHP {total_due:,.2f}')
+        if target:
+            pdf.drawString(503, y - 15, '!')
         pdf.setFont('Helvetica', 7)
         for line_no, detail in enumerate(details):
-            pdf.drawString(53, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
-        pdf.drawString(455, y - height + 10, 'In words: __________________________')
+            pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
+        pdf.drawString(510, y - height + 10, 'In words: __________________________')
         pdf.setFont('Helvetica', 8)
         if row['calculation_warnings']:
-            pdf.drawString(447, y - 15, '*')
+            pdf.drawString(30, y - 25, '*')
         y -= height
         pdf.line(30, y, 762, y)
 
@@ -8307,11 +8315,15 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.showPage()
         y = page_header()
     pdf.setFont('Helvetica-Bold', 8)
-    pdf.drawString(30, y - 18, 'TOTAL EARNED')
-    pdf.drawRightString(350, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
-    pdf.drawRightString(444, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
+    pdf.drawString(30, y - 18, 'TOTALS')
+    pdf.setFont('Helvetica-Bold', 7)
+    pdf.drawRightString(302, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
+    pdf.drawRightString(373, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
     total_sil = sum((row.get('sil_amount', Decimal('0.00')) for row in rows), Decimal('0.00'))
     total_proposed = sum((Decimal(str(row['offered_amount'])) for row in rows), Decimal('0.00')) + total_sil
+    pdf.drawRightString(429, y - 18, f'PHP {total_sil:,.2f}')
+    if not any(row.get('provisional_target') for row in rows):
+        pdf.drawRightString(502, y - 18, f'PHP {total_proposed:,.2f}')
     pdf.drawString(30, y - 32, f'SIL proposals: PHP {total_sil:,.2f} | 13th-month plus SIL: PHP {total_proposed:,.2f} (proposed)')
     if any(row.get('provisional_target') for row in rows):
         target_total = sum((
@@ -8319,6 +8331,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             if row.get('provisional_target') else Decimal(str(row['offered_amount']))
             for row in rows
         ), Decimal('0.00')) + total_sil
+        pdf.drawRightString(502, y - 18, f'PHP {target_total:,.2f}!')
         pdf.drawString(30, y - 44, f'Including pending targets plus SIL: PHP {target_total:,.2f} (not approved)')
     pdf.setFont('Helvetica', 8)
     pdf.drawString(30, y - 75, 'Prepared by: __________________________  Date: __________')
