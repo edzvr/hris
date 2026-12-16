@@ -721,6 +721,91 @@ def test_pre_hris_correction_is_audited_and_rejects_stale_submissions(payroll_st
             db.session.commit()
 
 
+def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 15))
+    with app.app_context():
+        admin = Employee(first_name='Ledger', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.flush()
+        db.session.add_all([
+            attended(payroll_staff, date(2026, 1, 2)),
+            attended(payroll_staff, date(2026, 10, 31)),
+            attended(payroll_staff, date(2026, 11, 2)),
+            Payroll(employee_id=payroll_staff, cutoff_start=date(2026, 10, 31),
+                    cutoff_end=date(2026, 11, 6), is_paid=True, payslip_snapshot=saved_earnings(3870)),
+            ThirteenthMonthProvisionalTarget(
+                employee_id=payroll_staff, year=2026, target_amount=13397.57,
+                is_pending=True, note='Awaiting payroll source', recorded_by=admin.id,
+            ),
+        ])
+        db.session.commit()
+        admin_id = admin.id
+        target_id = ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).one().id
+    client = app.test_client()
+    payload = {
+        'employee_id': str(payroll_staff), 'period_start': '2026-01-03', 'period_end': '2026-10-31',
+        'basic_pay': '183132.50', 'recorded_days': '246.50', 'source_reference': 'Verified payroll ledger',
+        'review_note': 'Review later HRIS cutoffs', f'expected_target_{payroll_staff}': str(target_id),
+        'confirmed': '1', 'csrf_token': 'token',
+    }
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post('/13th-month/payroll-ledger', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post('/13th-month/payroll-ledger', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/payroll-ledger', data={**payload, 'recorded_days': '999'}).status_code == 400
+        assert client.post('/13th-month/payroll-ledger', data=payload).status_code == 409
+        with app.app_context():
+            assert not ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).count()
+            Attendance.query.filter_by(employee_id=payroll_staff, date=date(2026, 1, 2)).delete()
+            db.session.commit()
+        assert client.post('/13th-month/payroll-ledger', data={
+            **payload, f'expected_target_{payroll_staff}': '0',
+        }).status_code == 409
+        response = client.post('/13th-month/payroll-ledger', data=payload, follow_redirects=True)
+        assert response.status_code == 200 and b'Prior payroll ledger saved' in response.data
+        assert client.post('/13th-month/payroll-ledger', data=payload).status_code == 409
+        with app.app_context():
+            basis = ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).one()
+            basis_id = basis.id
+            row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            assert basis.source_type == 'payroll_ledger' and basis.recorded_days == 246.50
+            assert row['historical_basic'] == 183132.50 and row['attendance_basic'] == 645
+            assert row['basic_pay'] == 183777.50 and row['thirteenth_month'] == 15314.79
+            assert row['provisional_target'] is None
+            assert any('crosses the Prior payroll ledger boundary' in item for item in row['calculation_warnings'])
+            assert ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).count() == 2
+        correction = {
+            'csrf_token': 'token', 'expected_revision': '0', 'basic_pay': '183132.50',
+            'recorded_days': '246.50', 'source_reference': 'Verified payroll ledger',
+            'review_note': 'Later cutoffs reviewed separately', 'reason': 'Clarify note', 'confirmed': '1',
+        }
+        assert client.post(f'/13th-month/pre-hris/{basis_id}/correct', data=correction).status_code == 302
+        with app.app_context():
+            assert ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis_id).count() == 1
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        report = client.get('/13th-month?year=2026')
+        assert b'Prior payroll ledger' in report.data and b'183132.50' in report.data
+        pdf = client.get('/13th-month?year=2026&download=true')
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert 'Prior payroll ledger 2026-01-03 to 2026-10-31: PHP 183,132.50' in text
+    finally:
+        with app.app_context():
+            basis = ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).first()
+            if basis:
+                ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis.id).delete()
+                db.session.delete(basis)
+            ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
+            PayslipVerification.query.filter(PayslipVerification.employee_id.in_([admin_id, payroll_staff])).delete(synchronize_session=False)
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
 def test_pre_hris_rounding_reconciles_printed_amounts_and_half_cents(payroll_staff):
     with app.app_context():
         admin = Employee(first_name='Rounding', last_name='Admin', role='admin')

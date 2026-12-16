@@ -7772,6 +7772,10 @@ def thirteenth_month_report_end(year):
     return date(year, 12, 31)
 
 
+def thirteenth_month_historical_label(basis):
+    return 'Prior payroll ledger' if basis.source_type == 'payroll_ledger' else 'Pre-HRIS'
+
+
 def thirteenth_month_review_fingerprint(row):
     commitment = row['commitment']
     sil = row.get('sil_proposal')
@@ -7905,13 +7909,14 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         source = 'attendance'
         calculation_warnings = []
         if historical_included:
+            historical_label = thirteenth_month_historical_label(historical_basis)
             calculation_warnings.append(
-                f'Pre-HRIS {historical_basis.period_start} to {historical_basis.period_end}: '
+                f'{historical_label} {historical_basis.period_start} to {historical_basis.period_end}: '
                 f'{historical_basis.review_note}'
             )
         elif historical_basis:
             calculation_warnings.append(
-                'Pre-HRIS basic pay covers dates outside this report and cannot be allocated; review it separately.'
+                f'{thirteenth_month_historical_label(historical_basis)} basic pay covers dates outside this report and cannot be allocated; review it separately.'
             )
         incomplete_dates = Attendance.query.filter(
             Attendance.employee_id == employee.id,
@@ -7956,7 +7961,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
                 crosses_period = record.cutoff_start < hris_start or record.cutoff_end > year_end
                 if historical_included and record.cutoff_start < hris_start:
                     calculation_warnings.append(
-                        f'{period}: crosses the Pre-HRIS boundary; verify the HRIS attendance portion.'
+                        f'{period}: crosses the {thirteenth_month_historical_label(historical_basis)} boundary; verify the HRIS attendance portion.'
                     )
                 if record.is_paid:
                     if snapshot_error:
@@ -8152,7 +8157,7 @@ def thirteenth_month_pdf(year, rows, verification):
         if row['historical_basis']:
             basis = row['historical_basis']
             pdf.drawString(
-                50, y, f'Pre-HRIS {basis.period_start} to {basis.period_end}: '
+                50, y, f'{thirteenth_month_historical_label(basis)} {basis.period_start} to {basis.period_end}: '
                 f'PHP {row["historical_basic"]:,.2f} | {basis.recorded_days} days (review)'
             )
             y -= 10
@@ -8216,7 +8221,7 @@ def thirteenth_month_attendance_summary(row, compact=False):
         if row['historical_basis']:
             basis = row['historical_basis']
             summary.append(
-                f'Pre-HRIS basic ({basis.period_start} to {basis.period_end}): '
+                f'{thirteenth_month_historical_label(basis)} basic ({basis.period_start} to {basis.period_end}): '
                 f'PHP {row["historical_basic"]:,.2f}'
             )
         return summary
@@ -8231,7 +8236,7 @@ def thirteenth_month_attendance_summary(row, compact=False):
     if row['historical_basis']:
         basis = row['historical_basis']
         summary.append(
-            f'Pre-HRIS {basis.period_start} to {basis.period_end}: '
+            f'{thirteenth_month_historical_label(basis)} {basis.period_start} to {basis.period_end}: '
             f'PHP {row["historical_basic"]:,.2f} | {basis.recorded_days} days (review)'
         )
     return summary
@@ -8566,14 +8571,15 @@ def correct_thirteenth_month_pre_hris(basis_id):
     note = request.form.get('review_note', '').strip()
     reason = request.form.get('reason', '').strip()
     version = request.form.get('expected_revision', type=int)
+    max_days = (basis.period_end - basis.period_start).days + 1
     if (not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
             or not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
-            or Decimal(basic) <= 0 or not 0 < Decimal(days) <= 243
-            or Decimal(basic) != Decimal(days) * Decimal('600')
+            or Decimal(basic) <= 0 or not 0 < Decimal(days) <= max_days
+            or (basis.source_type == 'pre_hris' and Decimal(basic) != Decimal(days) * Decimal('600'))
             or not 0 < len(source) <= 200 or not 0 < len(note) <= 300
             or not 0 < len(reason) <= 300 or version is None or version < 0
             or request.form.get('confirmed') != '1'):
-        abort(400, 'Correction requires matching days and basic pay, source, review note, reason, and confirmation.')
+        abort(400, 'Correction requires valid days, basic pay, source, review note, reason, and confirmation.')
     try:
         lock_attendance_employee(basis.employee_id)
         db.session.refresh(basis)
@@ -8601,12 +8607,81 @@ def correct_thirteenth_month_pre_hris(basis_id):
             reason=reason, corrected_by=current_user.id,
         ))
         db.session.commit()
-        flash('Pre-HRIS correction saved with audit history. Review any existing drafts and warnings.', 'success')
+        label = 'Pre-HRIS' if basis.source_type == 'pre_hris' else 'Prior payroll ledger'
+        flash(f'{label} correction saved with audit history. Review any existing drafts and warnings.', 'success')
     except SQLAlchemyError:
         db.session.rollback()
         logger.exception('Could not correct Pre-HRIS basis %s.', basis_id)
         abort(500, 'Pre-HRIS correction could not be saved.')
-    return redirect(url_for('thirteenth_month', year=2026, _anchor='pre-hris'))
+    anchor = 'pre-hris' if basis.source_type == 'pre_hris' else 'payroll-ledger'
+    return redirect(url_for('thirteenth_month', year=2026, _anchor=anchor))
+
+
+@app.route('/13th-month/payroll-ledger', methods=['POST'])
+@login_required
+def add_thirteenth_month_payroll_ledger():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    employee = Employee.query.filter(
+        Employee.id == request.form.get('employee_id', type=int),
+        Employee.is_archived.is_(False), Employee.registration_pending.is_(False),
+        Employee.role.ilike('%staff%'),
+    ).first_or_404()
+    try:
+        start = date.fromisoformat(request.form.get('period_start', ''))
+        end = date.fromisoformat(request.form.get('period_end', ''))
+    except ValueError:
+        abort(400, 'Enter valid ledger dates.')
+    basic = request.form.get('basic_pay', '').strip()
+    days = request.form.get('recorded_days', '').strip()
+    source = request.form.get('source_reference', '').strip()
+    note = request.form.get('review_note', '').strip()
+    version = request.form.get(f'expected_target_{employee.id}', type=int)
+    if (not date(2026, 1, 1) <= start <= end <= thirteenth_month_report_end(2026)
+            or not re.fullmatch(r'\d{1,9}(?:\.\d{1,2})?', basic)
+            or not re.fullmatch(r'\d{1,3}(?:\.\d{1,2})?', days)
+            or Decimal(basic) <= 0 or not 0 < Decimal(days) <= (end - start).days + 1
+            or not 0 < len(source) <= 200 or not 0 < len(note) <= 300
+            or version is None or version < 0 or request.form.get('confirmed') != '1'):
+        abort(400, 'Verified ledger dates, basic pay, days, source and confirmation are required.')
+    try:
+        lock_attendance_employee(employee.id)
+        db.session.refresh(employee)
+        if employee.is_archived or employee.registration_pending or 'staff' not in (employee.role or '').lower():
+            abort(409, 'Staff status changed. Reload and review it again.')
+        if ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=employee.id, year=2026).first():
+            abort(409, 'A historical payroll record already exists for this staff member.')
+        if (Attendance.query.filter(Attendance.employee_id == employee.id,
+                                    Attendance.date >= date(2026, 1, 1), Attendance.date < start).first()
+                or Payroll.query.filter(Payroll.employee_id == employee.id,
+                                        Payroll.cutoff_end >= date(2026, 1, 1),
+                                        Payroll.cutoff_start < start).first()):
+            abort(409, 'Records before the ledger start need reconciliation before this source can be saved.')
+        latest = (ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=employee.id, year=2026)
+                  .order_by(ThirteenthMonthProvisionalTarget.id.desc()).first())
+        if (latest.id if latest else 0) != version:
+            abort(409, 'The provisional target changed. Reload and review it again.')
+        db.session.add(ThirteenthMonthHistoricalBasis(
+            employee_id=employee.id, year=2026, source_type='payroll_ledger',
+            period_start=start, period_end=end, basic_pay=Decimal(basic), recorded_days=Decimal(days),
+            source_reference=source, review_note=note, recorded_by=current_user.id,
+        ))
+        if latest and latest.is_pending:
+            db.session.add(ThirteenthMonthProvisionalTarget(
+                employee_id=employee.id, year=2026, target_amount=latest.target_amount,
+                is_pending=False, note=f'Superseded by verified payroll ledger through {end.isoformat()}.',
+                recorded_by=current_user.id,
+            ))
+        db.session.commit()
+        flash('Prior payroll ledger saved; later HRIS earnings remain subject to review. No payment was recorded.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not save prior payroll ledger for employee %s.', employee.id)
+        abort(500, 'Prior payroll ledger could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='payroll-ledger'))
 
 
 @app.route('/13th-month/provisional-target', methods=['POST'])

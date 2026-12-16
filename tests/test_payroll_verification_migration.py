@@ -184,3 +184,23 @@ def test_christmas_bonus_migration_is_idempotent():
             migration.upgrade()
             migration.upgrade()
         assert 'thirteenth_month_christmas_bonuses' in sa.inspect(connection).get_table_names()
+
+
+def test_historical_source_type_migration_preserves_existing_pre_hris_records():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'f9a0b1c2d3e4_add_historical_source_type.py'
+    )
+    spec = importlib.util.spec_from_file_location('historical_source_type_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE thirteenth_month_historical_basis (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('INSERT INTO thirteenth_month_historical_basis (id) VALUES (1)')
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert connection.exec_driver_sql(
+            'SELECT source_type FROM thirteenth_month_historical_basis WHERE id = 1'
+        ).scalar_one() == 'pre_hris'

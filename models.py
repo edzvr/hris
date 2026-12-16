@@ -675,6 +675,7 @@ class ThirteenthMonthHistoricalBasis(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     employee_id = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
     year = db.Column(db.Integer, nullable=False)
+    source_type = db.Column(db.String(24), nullable=False, default="pre_hris", server_default="pre_hris")
     period_start = db.Column(db.Date, nullable=False)
     period_end = db.Column(db.Date, nullable=False)
     basic_pay = db.Column(db.Numeric(12, 2), nullable=False)
