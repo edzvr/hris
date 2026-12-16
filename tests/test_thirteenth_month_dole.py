@@ -809,6 +809,14 @@ def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(pa
             assert json.loads(revision.corrected_values)['period_end'] == '2026-12-15'
             row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
             assert row['basic_pay'] == 193845 and row['thirteenth_month'] == 16153.75
+            db.session.add_all([
+                ThirteenthMonthSILProposal(employee_id=payroll_staff, year=2026, days=5,
+                                           daily_rate=645, kind='cash_conversion', note='Verified',
+                                           recorded_by=admin_id),
+                ThirteenthMonthChristmasBonus(employee_id=payroll_staff, year=2026, amount=3000,
+                                              recorded_by=admin_id),
+            ])
+            db.session.commit()
         assert client.post(f'/13th-month/pre-hris/{basis_id}/correct', data=correction).status_code == 409
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
@@ -816,14 +824,21 @@ def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(pa
         assert b'Prior payroll ledger' in report.data and b'193845.00' in report.data
         assert b'HRIS days worked (after ledger period)' in report.data
         pdf = client.get('/13th-month?year=2026&download=true')
-        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        reader = PdfReader(BytesIO(pdf.data))
+        assert len(reader.pages) == 1
+        text = reader.pages[0].extract_text()
         assert 'Prior payroll ledger 2026-01-03 to 2026-12-15: PHP 193,845.00' in text
+        assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
+        assert 'Christmas bonus proposal: PHP 3,000.00' in text
+        assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 22,378.75' in text
     finally:
         with app.app_context():
             basis = ThirteenthMonthHistoricalBasis.query.filter_by(employee_id=payroll_staff).first()
             if basis:
                 ThirteenthMonthHistoricalRevision.query.filter_by(basis_id=basis.id).delete()
                 db.session.delete(basis)
+            ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff).delete()
+            ThirteenthMonthChristmasBonus.query.filter_by(employee_id=payroll_staff).delete()
             ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
             PayslipVerification.query.filter(PayslipVerification.employee_id.in_([admin_id, payroll_staff])).delete(synchronize_session=False)
             db.session.delete(db.session.get(Employee, admin_id))
@@ -985,6 +1000,15 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
             body = thirteenth_month_receipt_body(row['employee'], 2026, row)
             assert 'Christmas bonus: PHP 3,000.00' in body
             assert 'Proposed total (13th-month plus Christmas bonus): PHP 3,053.75' in body
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        bonus_pdf = client.get('/13th-month?year=2026&download=true')
+        bonus_text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(bonus_pdf.data)).pages)
+        assert 'SIL proposal: none' in bonus_text
+        assert 'Christmas bonus proposal: PHP 3,000.00' in bonus_text
+        assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 3,053.75' in bonus_text
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
         group = {'year': 2026, 'company': 'Trece-Uno', 'employee_id': str(payroll_staff),
                  'csrf_token': 'token', 'action': 'preview'}
         response = client.post('/13th-month/acknowledgment', data=group)
@@ -1011,6 +1035,20 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
             row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
             body = thirteenth_month_receipt_body(row['employee'], 2026, row)
             assert 'Proposed total (13th-month plus SIL plus Christmas bonus): PHP 6,278.75' in body
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        report_pdf = client.get('/13th-month?year=2026&download=true')
+        reader = PdfReader(BytesIO(report_pdf.data))
+        assert len(reader.pages) == 1
+        text = reader.pages[0].extract_text()
+        assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
+        assert 'Christmas bonus proposal: PHP 3,000.00' in text
+        assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 6,278.75' in text
+        assert 'SIL and bonus are separate proposals; this report is not proof of payment.' in text
+        assert 'Provisional target: PHP 1,000.00' in text and '(not approved)' in text
+        assert 'Other Staff' not in text and 'Excluded Staff' not in text
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
         response = client.post('/13th-month/acknowledgment', data=group)
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Target plus SIL and bonus: PHP 7,225.00 (not approved)' in text
@@ -1039,6 +1077,7 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
             ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff).delete()
             ThirteenthMonthProvisionalTarget.query.filter_by(employee_id=payroll_staff).delete()
             PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            PayslipVerification.query.filter_by(employee_id=payroll_staff).delete()
             db.session.delete(db.session.get(Employee, excluded_id))
             db.session.delete(db.session.get(Employee, second_id))
             db.session.delete(db.session.get(Employee, admin_id))

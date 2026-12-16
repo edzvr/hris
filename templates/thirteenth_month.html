@@ -32,6 +32,7 @@
         {% if incomplete %}
         <p role="alert"><strong>Needs review:</strong> This report is incomplete. Amounts and totals are verified subtotals only, not final 13th-month entitlements.</p>
         {% endif %}
+        <p>The downloadable report includes any SIL and Christmas bonus proposals. These are separate from 13th-month pay and are not proof of payment.</p>
         <form method="get" class="actions">
             <label for="year">Calendar year</label>
             <input id="year" type="number" name="year" min="2000" max="{{ year + 1 }}" value="{{ year }}" required>

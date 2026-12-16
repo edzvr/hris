@@ -8132,7 +8132,16 @@ def thirteenth_month_pdf(year, rows, verification):
     y -= 18
     pdf.setFont('Helvetica', 9)
     for row in rows:
-        if y < (150 if row['calculation_warnings'] else 120):
+        supplemental = row.get('sil_proposal') or row.get('bonus_amount')
+        row_height = 31 + 10 * len(row['rate_lines'])
+        row_height += 10 * sum(bool(row.get(key)) for key in ('payroll_basic', 'historical_basis', 'provisional_target'))
+        if supplemental:
+            row_height += 44
+        if row['calculation_warnings']:
+            row_height += 16 + 12 * sum(
+                len(simpleSplit(warning, 'Helvetica', 8, 490)) for warning in row['calculation_warnings']
+            )
+        if y - row_height < 90 and y != 650:
             pdf.showPage()
             y = 750
             pdf.setFont('Helvetica', 9)
@@ -8143,7 +8152,8 @@ def thirteenth_month_pdf(year, rows, verification):
         y -= 16
         pdf.setFont('Helvetica', 7)
         summary = (
-            f'HRIS days worked: {row["days_paid"]} | Absent: {row["absent_days"]} | Late: {row["late_days"]} | '
+            f'HRIS days worked{" (after ledger period)" if row["historical_basis"] else ""}: '
+            f'{row["days_paid"]} | Absent: {row["absent_days"]} | Late: {row["late_days"]} | '
             f'Short-hours days: {row["short_days"]} ({row["hours_short"]:.2f} hrs, PHP {row["short_deduction"]:,.2f} basic reduced)'
         )
         pdf.drawString(50, y, summary)
@@ -8169,6 +8179,26 @@ def thirteenth_month_pdf(year, rows, verification):
                 f'| Above earned: PHP {row["provisional_adjustment"]:,.2f} (not approved)'
             )
             y -= 10
+        if supplemental:
+            sil = row.get('sil_proposal')
+            if sil:
+                kind = 'unpaid used leave' if sil.kind == 'unpaid_leave' else 'unused leave conversion'
+                pdf.drawString(
+                    50, y, f'SIL proposal ({kind}): {sil.days} days x PHP {sil.daily_rate:,.2f} '
+                    f'= PHP {row["sil_amount"]:,.2f}'
+                )
+            else:
+                pdf.drawString(50, y, 'SIL proposal: none')
+            y -= 11
+            bonus_text = (f'PHP {row["bonus_amount"]:,.2f}' if row["bonus_amount"] else 'none')
+            pdf.drawString(50, y, f'Christmas bonus proposal: {bonus_text}')
+            y -= 11
+            pdf.drawString(
+                50, y, f'Proposed total (13th-month + SIL + Christmas bonus): PHP {row["combined_amount"]:,.2f}'
+            )
+            y -= 11
+            pdf.drawString(50, y, 'SIL and bonus are separate proposals; this report is not proof of payment.')
+            y -= 11
         y -= 4
         pdf.setFont('Helvetica', 9)
         if row['calculation_warnings']:
