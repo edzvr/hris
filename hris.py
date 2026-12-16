@@ -8302,9 +8302,12 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             pdf.drawString(x, 468, label)
         for x, label in (
             (263, 'Basic earned'), (326, '13th earned'), (380, 'SIL'),
-            (440, 'Xmas bonus'), (507, 'Total due'), (575, 'Actual received'),
+            (507, 'Total due'), (575, 'Actual received'),
         ):
             pdf.drawRightString(x, 468, label)
+        pdf.setFont('Helvetica-Bold', 6.5)
+        pdf.drawRightString(440, 468, 'Christmas bonus')
+        pdf.setFont('Helvetica-Bold', 7)
         pdf.drawCentredString(637, 468, 'Signature / Printed name')
         pdf.line(30, 462, 762, 462)
         return 462

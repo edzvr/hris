@@ -519,7 +519,7 @@ def test_group_acknowledgment_aligns_columns_and_prints_signature_name():
     assert all(x + stringWidth(text, 'Helvetica', size) <= 687 for text, x, size in signature)
     headings = {text: (x, size) for text, x, y, size in fragments if y == 468}
     for label, right_edge in [('Basic earned', 263), ('13th earned', 326), ('SIL', 380),
-                              ('Xmas bonus', 440), ('Total due', 507), ('Actual received', 575)]:
+                              ('Christmas bonus', 440), ('Total due', 507), ('Actual received', 575)]:
         x, size = headings[label]
         assert x + stringWidth(label, 'Helvetica-Bold', size) == pytest.approx(right_edge, abs=0.01)
     for text, x, _, size in fragments:
@@ -880,7 +880,7 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
                  'csrf_token': 'token', 'action': 'preview'}
         response = client.post('/13th-month/acknowledgment', data=group)
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
-        assert 'Xmas bonus' in text and 'Christmas bonus: PHP 3,000.00' in text
+        assert 'Christmas bonus' in text and 'Christmas bonus: PHP 3,000.00' in text
         assert 'PHP 3,053.75\nPHP 3,053.75' in text
         assert 'In words: Three thousand fifty-three pesos and seventy-five centavos' in text
         assert client.post('/13th-month/acknowledgment', data={
