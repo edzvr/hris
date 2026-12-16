@@ -395,15 +395,16 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert f'13th_Month_Acknowledgment_Auto_Expert_{year}_preview_DL_' in other_preview.headers['Content-Disposition']
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'Basic Fallback' in text and 'Other Company' not in text
-        assert 'PHP 53.75' in text and '* Needs review' in text
+        assert 'PHP 53.75' in text and '* Needs review' not in text
         assert 'PREVIEW - NOT FOR SIGNATURE' in text
-        assert 'I acknowledge receipt' in text and 'only after receiving payment' in text
-        assert 'does not waive any remaining entitlement' in text
+        assert 'I acknowledge that I received the amount below and that the computation is correct.' in text
+        assert 'only after receiving payment' in text
+        assert 'does not waive any remaining entitlement' not in text
         assert 'Proposed pay' not in text and 'Above earned' not in text
         assert 'In words:' in text and 'Reference no.' in text
         assert 'In words: Fifty-three pesos and seventy-five centavos' in text
         assert 'PHP 53.75\nPHP 53.75' in text
-        assert 'Regenerate if the amount differs' in text
+        assert 'Regenerate if the amount differs' not in text
         assert 'SIL' in text and 'Total due' in text and 'Actual received' in text
         assert 'HRIS: 1 days worked | 0 absences recorded | 0 late days' in text
         assert 'HRIS basic before deductions: PHP 645.00' in text
@@ -437,7 +438,7 @@ def test_group_acknowledgment_is_admin_only_and_marks_unverified_amounts(payroll
         assert f'13th_Month_Acknowledgment_Trece-Uno_{year}_approve_DL_' in response.headers['Content-Disposition']
         text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
         assert 'PREVIEW - NOT FOR SIGNATURE' not in text
-        assert 'APPROVED' in text and 'I acknowledge receipt' in text
+        assert 'APPROVED' in text and 'I acknowledge that I received' in text
         with app.app_context():
             saved = ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=year).one()
             assert float(saved.guaranteed_amount) == 53.75 and saved.projected_days == 0
@@ -766,7 +767,7 @@ def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_sta
         assert 'Pending 13th-month target: PHP 1,000.00' in text
         assert 'Including pending targets plus SIL: PHP 1,000.00 (not approved)' in text
         assert 'In words: One thousand pesos and zero centavos' in text
-        assert '! Pending target, not approved' in text
+        assert '! Pending target, not approved' not in text
         assert text.count('PHP 1,000.00') >= 4
         assert client.post('/13th-month/acknowledgment', data={
             **group_payload, 'action': 'approve', 'reviewed': '1',

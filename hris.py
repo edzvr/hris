@@ -8202,7 +8202,7 @@ def thirteenth_month_attendance_summary(row, compact=False):
             basis = row['historical_basis']
             summary.append(
                 f'Pre-HRIS basic ({basis.period_start} to {basis.period_end}): '
-                f'PHP {row["historical_basic"]:,.2f} (needs review)'
+                f'PHP {row["historical_basic"]:,.2f}'
             )
         return summary
     summary = [
@@ -8278,9 +8278,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(300, 548, 'Payment method: ______________  Reference no.: ______________')
         pdf.drawImage(ImageReader(io.BytesIO(qr_bytes)), 708, 516, width=54, height=54)
         pdf.setFont('Helvetica', 8)
-        pdf.drawString(30, 532, 'I acknowledge receipt of the amount below for the stated period and that the computation was explained to me.')
-        pdf.drawString(30, 520, 'I sign only after receiving payment. This receipt does not waive any remaining entitlement. Regenerate if the amount differs.')
-        pdf.drawString(30, 508, '* Needs review. ! Pending target, not approved. Check amounts before release.')
+        pdf.drawString(30, 532, 'I acknowledge that I received the amount below and that the computation is correct.')
+        pdf.drawString(30, 520, 'I sign only after receiving payment.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
         pdf.drawRightString(762, 484, 'SIL and combined amounts are proposals, not proof of payment.')
@@ -8338,17 +8337,11 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawRightString(429, y - 15, f'PHP {sil_amount:,.2f}' if sil else '-')
         pdf.drawRightString(502, y - 15, f'PHP {total_due:,.2f}')
         pdf.drawRightString(595, y - 15, f'PHP {total_due:,.2f}')
-        if target:
-            pdf.drawString(503, y - 15, '!')
-            pdf.drawString(596, y - 15, '!')
         pdf.setFont('Helvetica', 7)
         for line_no, detail in enumerate(details):
             pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * line_no, detail)
         for line_no, line in enumerate(words):
             pdf.drawString(50, y - 15 - 12 * max(len(names), len(positions)) - 10 * (len(details) + line_no), line)
-        pdf.setFont('Helvetica', 8)
-        if row['calculation_warnings']:
-            pdf.drawString(30, y - 25, '*')
         y -= height
         pdf.line(30, y, 762, y)
 
@@ -8373,8 +8366,8 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
             if row.get('provisional_target') else Decimal(str(row['offered_amount']))
             for row in rows
         ), Decimal('0.00')) + total_sil
-        pdf.drawRightString(502, y - 18, f'PHP {target_total:,.2f}!')
-        pdf.drawRightString(595, y - 18, f'PHP {target_total:,.2f}!')
+        pdf.drawRightString(502, y - 18, f'PHP {target_total:,.2f}')
+        pdf.drawRightString(595, y - 18, f'PHP {target_total:,.2f}')
         pdf.drawString(30, y - 44, f'Including pending targets plus SIL: PHP {target_total:,.2f} (not approved)')
     pdf.setFont('Helvetica', 8)
     pdf.drawString(30, y - 75, 'Prepared by: __________________________  Date: __________')
