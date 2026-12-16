@@ -7773,12 +7773,16 @@ def thirteenth_month_report_end(year):
 
 def thirteenth_month_review_fingerprint(row):
     commitment = row['commitment']
+    sil = row.get('sil_proposal')
+    target = row.get('provisional_target')
     values = [
         row['employee'].id, row['basic_pay'], row['thirteenth_month'],
         row['offered_amount'], row['projected_days'], row['projected_rate'],
         commitment.id if commitment else None, row['calculation_warnings'],
         row['period_end'].isoformat(),
         row['historical_basic'],
+        sil.id if sil else None,
+        target.id if target else None,
     ]
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
 
@@ -7811,6 +7815,12 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         sil_query = sil_query.filter_by(employee_id=employee_id)
     for proposal in sil_query.order_by(ThirteenthMonthSILProposal.id.desc()).all():
         sil_proposals.setdefault(proposal.employee_id, proposal)
+    targets = {}
+    target_query = ThirteenthMonthProvisionalTarget.query.filter_by(year=year)
+    if employee_id is not None:
+        target_query = target_query.filter_by(employee_id=employee_id)
+    for target in target_query.order_by(ThirteenthMonthProvisionalTarget.id.desc()).all():
+        targets.setdefault(target.employee_id, target)
 
     for employee in employees:
         historical_basis = historical.get(employee.id)
@@ -8020,6 +8030,10 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'historical_basic': round(historical_basic, 2),
             'historical_basis': historical_basis if historical_included else None,
             'sil_proposal': sil_proposals.get(employee.id),
+            'target_revision': targets.get(employee.id),
+            'provisional_target': (
+                targets[employee.id] if employee.id in targets and targets[employee.id].is_pending else None
+            ),
             'sil_amount': (
                 (sil_proposals[employee.id].days * sil_proposals[employee.id].daily_rate)
                 .quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
@@ -8216,6 +8230,7 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         pdf.drawString(30, 508, '* Needs review. Check the report and any previously approved minimum before release.')
         pdf.drawString(30, 496, f'Document ID: {verification["document_id"]} | QR verifies the reference, not payment or signatures.')
         pdf.drawString(30, 484, 'Earned basic / 12; excludes overtime, holiday premiums and non-basic allowances.')
+        pdf.drawRightString(762, 484, 'SIL and combined amounts are proposals, not proof of payment.')
         pdf.setFont('Helvetica-Bold', 7)
         for x, label in (
             (30, 'No.'), (53, 'Employee'), (195, 'Position'), (280, 'Basic earned'),
@@ -8229,8 +8244,25 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
     for index, row in enumerate(rows, 1):
         names = simpleSplit(row['employee'].full_name(), 'Helvetica', 8, 135) or ['']
         positions = simpleSplit(row['employee'].job_description or '-', 'Helvetica', 8, 78) or ['']
+        summary = thirteenth_month_attendance_summary(row)
+        sil = row.get('sil_proposal')
+        target = row.get('provisional_target')
+        sil_amount = row.get('sil_amount', Decimal('0.00'))
+        if sil:
+            sil_label = 'Unpaid used SIL leave pay' if sil.kind == 'unpaid_leave' else 'Unused SIL conversion'
+            summary.append(
+                f'{sil_label}: {sil.days} days x PHP {sil.daily_rate:,.2f} = PHP {sil_amount:,.2f}'
+            )
+            total = Decimal(str(row['offered_amount'])) + sil_amount
+            summary.append(f'13th-month amount: PHP {row["offered_amount"]:,.2f} + SIL = PHP {total:,.2f} (proposed)')
+        if target:
+            total = max(target.target_amount, Decimal(str(row['offered_amount']))) + sil_amount
+            summary.append(
+                f'Pending 13th-month target: PHP {target.target_amount:,.2f} | '
+                f'Target plus SIL: PHP {total:,.2f} (not approved)'
+            )
         details = [
-            line for detail in thirteenth_month_attendance_summary(row)
+            line for detail in summary
             for line in simpleSplit(detail, 'Helvetica', 7, 390)
         ]
         height = 12 * max(len(names), len(positions)) + 10 * len(details) + 15
@@ -8255,16 +8287,26 @@ def thirteenth_month_acknowledgment_pdf(year, company, rows, verification, appro
         y -= height
         pdf.line(30, y, 762, y)
 
-    if y < 145:
+    if y < 175:
         pdf.showPage()
         y = page_header()
     pdf.setFont('Helvetica-Bold', 8)
     pdf.drawString(30, y - 18, 'TOTAL EARNED')
     pdf.drawRightString(350, y - 18, f'PHP {sum(row["basic_pay"] for row in rows):,.2f}')
     pdf.drawRightString(444, y - 18, f'PHP {sum(row["thirteenth_month"] for row in rows):,.2f}')
+    total_sil = sum((row.get('sil_amount', Decimal('0.00')) for row in rows), Decimal('0.00'))
+    total_proposed = sum((Decimal(str(row['offered_amount'])) for row in rows), Decimal('0.00')) + total_sil
+    pdf.drawString(30, y - 32, f'SIL proposals: PHP {total_sil:,.2f} | 13th-month plus SIL: PHP {total_proposed:,.2f} (proposed)')
+    if any(row.get('provisional_target') for row in rows):
+        target_total = sum((
+            max(Decimal(str(row['offered_amount'])), row['provisional_target'].target_amount)
+            if row.get('provisional_target') else Decimal(str(row['offered_amount']))
+            for row in rows
+        ), Decimal('0.00')) + total_sil
+        pdf.drawString(30, y - 44, f'Including pending targets plus SIL: PHP {target_total:,.2f} (not approved)')
     pdf.setFont('Helvetica', 8)
-    pdf.drawString(30, y - 55, 'Prepared by: __________________________  Date: __________')
-    pdf.drawString(390, y - 55, 'Approved / released by: __________________________  Date: __________')
+    pdf.drawString(30, y - 75, 'Prepared by: __________________________  Date: __________')
+    pdf.drawString(390, y - 75, 'Approved / released by: __________________________  Date: __________')
     pdf.save()
     buffer.seek(0)
     return buffer
@@ -8328,6 +8370,8 @@ def thirteenth_month_acknowledgment():
         rows = selected_rows()
         if len(rows) != len(selected) or any(row['projection_error'] for row in rows):
             abort(409, 'Staff or calculation changed. Reload the report and review it again.')
+        if any(row['provisional_target'] for row in rows):
+            abort(409, 'Resolve pending provisional targets before approving this sheet.')
         if any(
             request.form.get(f'expected_{row["employee"].id}') != f'{row["offered_amount"]:.2f}'
             or request.form.get(f'review_{row["employee"].id}') != row['review_fingerprint']
@@ -8569,17 +8613,8 @@ def thirteenth_month():
     has_payroll_access = can_manage_admin_payroll(current_user)
     report_end = thirteenth_month_report_end(year)
     rows = build_thirteenth_month_rows(year, None if has_payroll_access else current_user.id, through_date=report_end)
-    targets = {}
-    target_query = ThirteenthMonthProvisionalTarget.query.filter_by(year=year)
-    if not has_payroll_access:
-        target_query = target_query.filter_by(employee_id=current_user.id)
-    for target in target_query.order_by(ThirteenthMonthProvisionalTarget.id.desc()).all():
-        targets.setdefault(target.employee_id, target)
     for row in rows:
-        latest_target = targets.get(row['employee'].id)
-        target = latest_target if latest_target and latest_target.is_pending else None
-        row['target_revision'] = latest_target
-        row['provisional_target'] = target
+        target = row['provisional_target']
         row['provisional_adjustment'] = (
             float(max(Decimal('0'), target.target_amount - Decimal(str(row['thirteenth_month']))))
             if target else 0.0

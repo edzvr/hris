@@ -726,6 +726,18 @@ def test_provisional_target_is_separate_from_earned_and_approved_pay(payroll_sta
             after = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
             assert after['thirteenth_month'] == earned and after['offered_amount'] == offered
             assert ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff).count() == 0
+        group_payload = {
+            'year': 2026, 'company': 'Trece-Uno', 'employee_id': str(payroll_staff),
+            'csrf_token': 'token', 'action': 'preview',
+        }
+        response = client.post('/13th-month/acknowledgment', data=group_payload)
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.data)).pages)
+        assert 'Pending 13th-month target: PHP 1,000.00' in text
+        assert 'Including pending targets plus SIL: PHP 1,000.00 (not approved)' in text
+        assert client.post('/13th-month/acknowledgment', data={
+            **group_payload, 'action': 'approve', 'reviewed': '1',
+            f'expected_{payroll_staff}': f'{offered:.2f}', f'review_{payroll_staff}': after['review_fingerprint'],
+        }).status_code == 409
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
         html = client.get('/13th-month?year=2026').get_data(as_text=True)
@@ -791,6 +803,7 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
             proposal_id = proposal.id
             employee = db.session.get(Employee, payroll_staff)
             row = build_thirteenth_month_rows(2026, payroll_staff, through_date=date(2026, 12, 15))[0]
+            fingerprint = row['review_fingerprint']
             assert row['basic_pay'] == 645 and row['thirteenth_month'] == 53.75
             assert row['sil_amount'] == 3225 and employee.sil_credits == original_credits
             body = thirteenth_month_receipt_body(employee, 2026, row)
@@ -798,6 +811,16 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
             assert 'Proposed total (13th-month plus SIL): PHP 3,278.75' in body
         html = client.get('/13th-month?year=2026').get_data(as_text=True)
         assert 'SIL proposal (unused leave conversion)' in html and '3225.00' in html and '3278.75' in html
+        group_payload = {
+            'year': 2026, 'company': 'Trece-Uno', 'employee_id': str(payroll_staff),
+            'csrf_token': 'token', 'action': 'preview',
+        }
+        group = client.post('/13th-month/acknowledgment', data=group_payload)
+        assert group.status_code == 200
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(group.data)).pages)
+        assert 'Unused SIL conversion: 5.00 days x PHP 645.00 = PHP 3,225.00' in text
+        assert '13th-month amount: PHP 53.75 + SIL = PHP 3,278.75 (proposed)' in text
+        assert 'SIL proposals: PHP 3,225.00 | 13th-month plus SIL: PHP 3,278.75' in text
         assert client.post('/hr-documents', data={
             'action': 'create_thirteenth_receipt', 'csrf_token': 'receipt-token',
             'employee_id': payroll_staff, 'year': 2026,
@@ -812,6 +835,13 @@ def test_sil_proposal_is_separate_and_invalidates_old_receipt(payroll_staff, mon
             body = thirteenth_month_receipt_body(db.session.get(Employee, payroll_staff), 2026, row)
             assert 'Unpaid SIL leave pay: 4.00 days x PHP 645.00 = PHP 2,580.00' in body
         assert '<option value="unpaid_leave" selected>' in client.get('/13th-month?year=2026').get_data(as_text=True)
+        group = client.post('/13th-month/acknowledgment', data=group_payload)
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(group.data)).pages)
+        assert 'Unpaid used SIL leave pay: 4.00 days x PHP 645.00 = PHP 2,580.00' in text
+        assert client.post('/13th-month/acknowledgment', data={
+            **group_payload, 'action': 'approve', 'reviewed': '1',
+            f'expected_{payroll_staff}': '53.75', f'review_{payroll_staff}': fingerprint,
+        }).status_code == 409
         response = client.post('/hr-documents', data={
             'action': 'issue', 'csrf_token': 'receipt-token', 'document_id': doc_id,
         })

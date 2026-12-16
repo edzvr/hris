@@ -110,7 +110,7 @@
     {% if is_admin and year == 2026 %}
     <section class="panel" id="sil-proposal">
         <h2>Individual SIL Payment Proposal</h2>
-        <p>Enter each person's days and rate after checking eligibility and previous payments. This proposal is separate from 13th-month basic pay. Saving does not record payment or deduct leave credits; SIL appears only on the individual receipt, not the group sheet.</p>
+        <p>Enter each person's days and rate after checking eligibility and previous payments. This proposal is separate from 13th-month basic pay. Saving does not record payment or deduct leave credits. Individual receipts and group sheets show SIL separately.</p>
         {% for row in rows if not row.employee.is_archived and not row.employee.registration_pending %}
         <details>
             <summary>{{ row.employee.full_name() }}{% if row.sil_proposal %} — {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }}{% endif %}</summary>
@@ -134,7 +134,7 @@
     {% if is_admin and acknowledgment_groups %}
     <section class="panel">
         <h2>Group Acknowledgment Sheet</h2>
-        <p>Select staff from one company. Everyone signing can see the earned amounts. The sheet has a QR for its HRIS reference, not proof of payment or signature. Review all warnings and any approved minimum before approval; approval locks each amount as a minimum, but does not record payment. Write the actual amount received and sign only after payment.</p>
+        <p>Select staff from one company. The sheet shows SIL proposals and combined totals separately from earned 13th-month pay. Review SIL eligibility, prior payments, warnings and approved minimums before release. Approval locks only the 13th-month minimum; it does not record payment or deduct SIL credits. Pending targets must be resolved before approval. Sign only after payment.</p>
         {% for company, staff_rows in acknowledgment_groups.items() if staff_rows %}
         <form method="post" action="{{ url_for('thirteenth_month_acknowledgment') }}">
             <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
@@ -145,7 +145,7 @@
             <input type="hidden" name="expected_{{ row.employee.id }}" value="{{ '%.2f'|format(row.offered_amount) }}">
             <input type="hidden" name="review_{{ row.employee.id }}" value="{{ row.review_fingerprint }}">
             <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
-                {{ row.employee.full_name() }} — PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.commitment %} (includes approved minimum){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
+                {{ row.employee.full_name() }} — 13th-month PHP {{ '%.2f'|format(row.offered_amount) }}{% if row.sil_proposal %} + SIL PHP {{ '%.2f'|format(row.sil_amount) }} = PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }} (proposed){% endif %}{% if row.provisional_target %} · Pending target PHP {{ '%.2f'|format(row.provisional_target.target_amount) }} (not approved){% endif %}{% if row.commitment %} (includes approved minimum){% endif %}{% if row.calculation_warnings %} (Needs review){% endif %}
             </label>
             {% endfor %}
             <label style="display:block"><input type="checkbox" name="reviewed" value="1"> I reviewed the selected staff amounts and warnings and approve their minimum payments.</label>
