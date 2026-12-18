@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>13th-Month Pay</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='soft_theme.css') }}">
     <style>
@@ -17,6 +18,8 @@
         .btn { display: inline-block; padding: 9px 13px; background: #2879ad; color: #fff; text-decoration: none; border: 0; cursor: pointer; }
         input { padding: 8px; }
         .total { font-weight: 700; background: #eef6f2; }
+        summary { cursor: pointer; }
+        .report-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
         @media (max-width: 600px) {
             body { padding: 10px; }
             .panel { padding: 12px; }
@@ -32,22 +35,23 @@
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}<p role="{{ 'alert' if category == 'danger' else 'status' }}"><strong>{{ message }}</strong></p>{% endfor %}
         {% endwith %}
-        <p>Computed from prorated basic salary earned from January 1 through {{ report_end.strftime('%B %d, %Y') }}, divided by 12. Based on available records; earlier earnings and payments must be reviewed separately.</p>
-        <p>Unpaid absences, late time, half-day, undertime, and holiday without pay reduce the 13th-month basis only when they reduce the employee's earned basic pay; they are not deducted again from the final 13th-month amount. Overtime, allowances, incentives, and statutory or loan deductions are excluded from the basis.</p>
-        <p>Each payroll cutoff is reconciled: completed attendance is used when present, with regular work capped at 5 PM; cutoffs without attendance use only verified saved basic pay from finalized payroll breakdowns. Unverified records require review. Check actual paid basic salary and company policy before payment.</p>
-        {% if year == 2026 %}<p>For 2026, Monday–Saturday attendance is counted through December 15 or today, whichever is earlier; Sunday work requires review. December uses completed attendance only. No future days are projected. A previously approved minimum is preserved even if higher than the earned subtotal. Review later earnings and pay any higher full-year entitlement separately.</p>{% endif %}
+        <p>Report through {{ report_end.strftime('%B %d, %Y') }}. Check later earnings and payments separately.</p>
         {% if incomplete %}
         <p role="alert"><strong>Needs review:</strong> This report is incomplete. Amounts and totals are verified subtotals only, not final 13th-month entitlements.</p>
         {% endif %}
-        <p>The downloadable report shows the total received and its 13th-month, SIL, and bonus breakdown when recorded from the signed acknowledgment list. Unpaid SIL and bonus proposals are not treated as received.</p>
         <form method="get" class="actions">
             <label for="year">Calendar year</label>
             <input id="year" type="number" name="year" min="2000" max="{{ year + 1 }}" value="{{ year }}" required>
+            {% if selected_employee_id %}<input type="hidden" name="employee_id" value="{{ selected_employee_id }}">{% endif %}
             <button class="btn" type="submit">Load Report</button>
-            <a class="btn" href="{{ url_for('thirteenth_month', year=year, download='true') }}">Download Authenticated PDF</a>
+            <a class="btn" href="{{ url_for('thirteenth_month', year=year, employee_id=selected_employee_id, download='true') }}">Download Authenticated PDF</a>
+            {% if selected_employee_id %}<a href="{{ url_for('thirteenth_month', year=year) }}">All Staff</a>{% endif %}
         </form>
     </section>
 
+    {% if is_admin and not selected_employee_id %}
+    <details class="panel" id="admin-tools">
+        <summary><strong>Manage 13th-Month Records</strong></summary>
     {% if is_admin and year == 2026 %}
     <section class="panel" id="pre-hris">
         <h2>Pre-HRIS Manual Payroll (Trece-Uno)</h2>
@@ -290,6 +294,9 @@
     </section>
     {% endif %}
 
+    </details>
+    {% endif %}
+
     <section class="panel">
         <div class="table-wrap">
         <table>
@@ -305,6 +312,14 @@
             {% for row in rows %}
                 <tr>
                     <td>{{ row.employee.full_name() }}
+                        {% if is_admin and not selected_employee_id %}
+                        <div class="report-actions">
+                            <a class="btn" href="{{ url_for('thirteenth_month', year=year, employee_id=row.employee.id) }}">View</a>
+                            <a class="btn" href="{{ url_for('thirteenth_month', year=year, employee_id=row.employee.id, download='true') }}">Download PDF</a>
+                        </div>
+                        {% if row.payment %}<p><strong>Received: PHP {{ '%.2f'|format(row.payment.amount) }}</strong> · {{ row.payment.paid_date.strftime('%b %d, %Y') }}</p>{% else %}<p>Payment not recorded</p>{% endif %}
+                        <details><summary>Calculation details{% if row.calculation_warnings %} · Needs review{% endif %}</summary>
+                        {% endif %}
                         <div><small>
                             HRIS days worked{% if row.historical_basis %} (after ledger period){% endif %}: <strong>{{ row.days_paid }}</strong> ·
                             Absent: <strong style="color:#c0392b">{{ row.absent_days }}</strong>{% if row.absent_dates %} ({{ row.absent_dates|map('string')|join(', ') }}){% endif %} ·
@@ -325,6 +340,7 @@
                             <ul>{% for warning in row.calculation_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
                         </div>
                         {% endif %}
+                        {% if is_admin and not selected_employee_id %}</details>{% endif %}
                     </td>
                     <td>PHP {{ '%.2f'|format(row.basic_pay) }}</td>
                     <td>PHP {{ '%.2f'|format(row.thirteenth_month) }}</td>
@@ -347,6 +363,13 @@
     <p><a href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
 </main>
 <script>
+if (window.location.hash && window.location.hash !== '#admin-tools') {
+    const target = document.getElementById(window.location.hash.slice(1));
+    if (target && target.closest('#admin-tools')) {
+        target.closest('#admin-tools').open = true;
+        target.scrollIntoView();
+    }
+}
 document.querySelectorAll('.group-acknowledgment-form, .record-payment-form').forEach(function (form) {
     const selectAll = form.querySelector('.select-all-staff');
     if (!selectAll) return;

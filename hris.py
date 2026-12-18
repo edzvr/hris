@@ -9112,8 +9112,21 @@ def thirteenth_month():
         abort(400)
 
     has_payroll_access = can_manage_admin_payroll(current_user)
+    selected_employee_id = None
+    if 'employee_id' in request.args:
+        if not has_payroll_access:
+            abort(403)
+        try:
+            selected_employee_id = int(request.args['employee_id'])
+        except ValueError:
+            abort(400)
+        if selected_employee_id <= 0:
+            abort(400)
     report_end = thirteenth_month_report_end(year)
-    rows = build_thirteenth_month_rows(year, None if has_payroll_access else current_user.id, through_date=report_end)
+    employee_id = selected_employee_id if has_payroll_access else current_user.id
+    rows = build_thirteenth_month_rows(year, employee_id, through_date=report_end)
+    if selected_employee_id is not None and not rows:
+        abort(404)
     for row in rows:
         target = row['provisional_target']
         row['provisional_adjustment'] = (
@@ -9125,8 +9138,8 @@ def thirteenth_month():
     if request.args.get('download') == 'true':
         verification = build_document_verification(
             'thirteenth_month',
-            current_user.id,
-            f'13thMonth-{year}-{"all" if has_payroll_access else current_user.id}',
+            selected_employee_id if selected_employee_id is not None else current_user.id,
+            f'13thMonth-{year}-{employee_id if employee_id is not None else "all"}',
             cutoff_start=date(year, 1, 1),
             cutoff_end=report_end,
             net_pay=total_thirteenth,
@@ -9134,7 +9147,8 @@ def thirteenth_month():
         return send_file(
             thirteenth_month_pdf(year, rows, verification),
             as_attachment=True,
-            download_name=f'13th_Month_Pay_{year}.pdf',
+            download_name=(f'13th_Month_Pay_{year}_{selected_employee_id}.pdf'
+                           if selected_employee_id is not None else f'13th_Month_Pay_{year}.pdf'),
             mimetype='application/pdf',
         )
     revision_history = {}
@@ -9171,6 +9185,7 @@ def thirteenth_month():
         revision_history=revision_history,
         payment_revision_history=payment_revision_history,
         is_admin=has_payroll_access,
+        selected_employee_id=selected_employee_id,
         acknowledgment_groups={
             company: [
                 row for row in rows

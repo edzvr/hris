@@ -154,6 +154,57 @@ def payroll_staff():
         cleanup(staff_id)
 
 
+def test_admin_can_view_and_download_individual_staff_report(payroll_staff):
+    with app.app_context():
+        admin = Employee(first_name='Report', last_name='Admin', role='admin')
+        other = Employee(first_name='Other', last_name='Person', role='staff')
+        db.session.add_all([admin, other])
+        db.session.commit()
+        admin_id, other_id = admin.id, other.id
+    client = app.test_client()
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+            session['_fresh'] = True
+        overview = client.get('/13th-month?year=2026').get_data(as_text=True)
+        assert f'employee_id={payroll_staff}' in overview
+        assert 'Manage 13th-Month Records' in overview
+        assert 'Unpaid absences, late time, half-day' not in overview
+
+        report = client.get(f'/13th-month?year=2026&employee_id={payroll_staff}')
+        assert report.status_code == 200
+        assert b'Basic Fallback' in report.data and b'Other Person' not in report.data
+        assert b'Manage 13th-Month Records' not in report.data
+        assert f'name="employee_id" value="{payroll_staff}"'.encode() in report.data
+        pdf = client.get(f'/13th-month?year=2026&employee_id={payroll_staff}&download=true')
+        assert pdf.status_code == 200 and pdf.mimetype == 'application/pdf'
+        text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
+        assert 'Basic Fallback' in text and 'Other Person' not in text
+        with app.app_context():
+            verification = PayslipVerification.query.filter_by(
+                employee_id=payroll_staff, document_label=f'13thMonth-2026-{payroll_staff}'
+            ).one()
+            verification_id = verification.document_id
+        verified = client.get(f'/verify-document/{verification_id}')
+        assert verified.status_code == 200 and b'Basic Fallback' in verified.data
+        assert client.get('/13th-month?year=2026&employee_id=invalid').status_code == 400
+        assert client.get('/13th-month?year=2026&employee_id=99999999').status_code == 404
+
+        with client.session_transaction() as session:
+            session['_user_id'] = str(other_id)
+        assert client.get(f'/13th-month?year=2026&employee_id={payroll_staff}').status_code == 403
+        assert client.get(f'/13th-month?year=2026&employee_id={payroll_staff}&download=true').status_code == 403
+    finally:
+        with app.app_context():
+            PayslipVerification.query.filter_by(employee_id=admin_id).delete()
+            PayslipVerification.query.filter_by(
+                employee_id=payroll_staff, document_label=f'13thMonth-2026-{payroll_staff}'
+            ).delete()
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+            cleanup(other_id)
+
+
 def saved_earnings(basic_pay):
     return json.dumps({
         'snapshot_version': 1, 'attendance_issues': [],
@@ -961,6 +1012,12 @@ def test_signed_master_list_payment_appears_in_staff_report_and_pdf(payroll_staf
             assert revision.reason == 'Reconciled to signed 2026 acknowledgment PDF'
         admin_report = client.get('/13th-month?year=2026')
         assert b'Audit #' in admin_report.data
+        individual = client.get(f'/13th-month?year=2026&employee_id={payroll_staff}')
+        assert b'TOTAL RELEASED / RECEIVED' in individual.data and b'22378.75' in individual.data
+        admin_pdf = client.get(f'/13th-month?year=2026&employee_id={payroll_staff}&download=true')
+        admin_text = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(admin_pdf.data)).pages)
+        assert 'TOTAL RELEASED / RECEIVED: PHP 22,378.75 on Dec 17, 2026' in admin_text
+        assert 'Breakdown: 13th-month PHP 16,153.75 | SIL PHP 3,225.00 | Bonus PHP 3,000.00' in admin_text
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
         report = client.get('/13th-month?year=2026')
