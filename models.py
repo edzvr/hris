@@ -690,10 +690,26 @@ class ThirteenthMonthPayment(db.Model):
     commitment_id = db.Column(db.Integer, db.ForeignKey("thirteenth_month_commitments.id"), nullable=False)
     year = db.Column(db.Integer, nullable=False)
     amount = db.Column(db.Numeric(12, 2), nullable=False)
+    thirteenth_amount = db.Column(db.Numeric(12, 2), nullable=False, default=0, server_default="0")
+    sil_amount = db.Column(db.Numeric(12, 2), nullable=False, default=0, server_default="0")
+    bonus_amount = db.Column(db.Numeric(12, 2), nullable=False, default=0, server_default="0")
     paid_date = db.Column(db.Date, nullable=False)
     source_reference = db.Column(db.String(200), nullable=False)
     recorded_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
     recorded_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    employee = db.relationship("Employee", foreign_keys=[employee_id])
+
+
+class ThirteenthMonthPaymentRevision(db.Model):
+    __tablename__ = "thirteenth_month_payment_revisions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    payment_id = db.Column(db.Integer, db.ForeignKey("thirteenth_month_payments.id"), nullable=False)
+    previous_values = db.Column(db.Text, nullable=False)
+    corrected_values = db.Column(db.Text, nullable=False)
+    reason = db.Column(db.String(300), nullable=False)
+    corrected_by = db.Column(db.Integer, db.ForeignKey("employees.id"), nullable=False)
+    corrected_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
 class ThirteenthMonthHistoricalBasis(db.Model):

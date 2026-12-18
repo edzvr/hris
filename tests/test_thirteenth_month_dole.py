@@ -22,7 +22,7 @@ from hris import (
     thirteenth_month_receipt_body,
     thirteenth_month_review_fingerprint,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthCommitmentRevision, ThirteenthMonthPayment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthCommitmentRevision, ThirteenthMonthPayment, ThirteenthMonthPaymentRevision, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
 
 
 @pytest.mark.parametrize(('amount', 'words'), [
@@ -875,6 +875,8 @@ def test_signed_master_list_payment_appears_in_staff_report_and_pdf(payroll_staf
         'source_reference': 'Signed 2026 master list', 'confirmed': '1',
         f'expected_commitment_{payroll_staff}': str(commitment_id),
         f'expected_amount_{payroll_staff}': '16153.75',
+        f'expected_sil_{payroll_staff}': '3225.00',
+        f'expected_bonus_{payroll_staff}': '3000.00',
     }
     try:
         with client.session_transaction() as session:
@@ -885,7 +887,7 @@ def test_signed_master_list_payment_appears_in_staff_report_and_pdf(payroll_staf
         with client.session_transaction() as session:
             session['_user_id'] = str(admin_id)
         admin_report = client.get('/13th-month?year=2026')
-        assert b'Record 13th-Month Release from Signed Master List' in admin_report.data
+        assert b'Record Payments from Signed Master List' in admin_report.data
         assert b'16153.75' in admin_report.data
         assert client.post('/13th-month/record-payment', data={**payload, 'csrf_token': 'bad'}).status_code == 400
         assert client.post('/13th-month/record-payment', data={
@@ -900,26 +902,90 @@ def test_signed_master_list_payment_appears_in_staff_report_and_pdf(payroll_staf
         assert client.post('/13th-month/record-payment', data=payload).status_code == 409
         with app.app_context():
             payment = ThirteenthMonthPayment.query.filter_by(employee_id=payroll_staff, year=2026).one()
-            assert payment.amount == Decimal('16153.75')
+            assert payment.amount == Decimal('22378.75')
+            assert payment.thirteenth_amount == Decimal('16153.75')
+            assert payment.sil_amount == Decimal('3225.00')
+            assert payment.bonus_amount == Decimal('3000.00')
             assert payment.paid_date == date(2026, 12, 17) and payment.commitment_id == commitment_id
+            payment_id = payment.id
+            payment.amount = Decimal('16153.75')
+            payment.sil_amount = Decimal('0.00')
+            payment.bonus_amount = Decimal('0.00')
+            payment.source_reference = 'Signed 2026 13th-month master list'
+            db.session.commit()
+        correction_payload = {
+            'csrf_token': 'token',
+            'expected_amount': '16153.75',
+            'expected_thirteenth_amount': '16153.75',
+            'expected_sil_amount': '0.00',
+            'expected_bonus_amount': '0.00',
+            'expected_paid_date': '2026-12-17',
+            'expected_source_reference': 'Signed 2026 13th-month master list',
+            'thirteenth_amount': '16153.75',
+            'sil_amount': '3225.00',
+            'bonus_amount': '3000.00',
+            'paid_date': '2026-12-17',
+            'source_reference': 'Signed acknowledgment PDF THI-664AF3BA',
+            'reason': 'Reconciled to signed 2026 acknowledgment PDF',
+            'confirmed': '1',
+        }
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        assert client.post(
+            f'/13th-month/payment/{payment_id}/correct', data=correction_payload
+        ).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        assert client.post(
+            f'/13th-month/payment/{payment_id}/correct', data={**correction_payload, 'csrf_token': 'bad'}
+        ).status_code == 400
+        assert client.post(
+            f'/13th-month/payment/{payment_id}/correct',
+            data={**correction_payload, 'sil_amount': '-1.00'},
+        ).status_code == 400
+        assert client.post(
+            f'/13th-month/payment/{payment_id}/correct', data=correction_payload
+        ).status_code == 302
+        assert client.post(
+            f'/13th-month/payment/{payment_id}/correct', data=correction_payload
+        ).status_code == 409
+        with app.app_context():
+            payment = db.session.get(ThirteenthMonthPayment, payment_id)
+            assert payment.amount == Decimal('22378.75')
+            assert payment.thirteenth_amount == Decimal('16153.75')
+            assert payment.sil_amount == Decimal('3225.00')
+            assert payment.bonus_amount == Decimal('3000.00')
+            revision = ThirteenthMonthPaymentRevision.query.filter_by(payment_id=payment_id).one()
+            assert json.loads(revision.previous_values)['amount'] == '16153.75'
+            assert json.loads(revision.corrected_values)['amount'] == '22378.75'
+            assert revision.reason == 'Reconciled to signed 2026 acknowledgment PDF'
+        admin_report = client.get('/13th-month?year=2026')
+        assert b'Audit #' in admin_report.data
         with client.session_transaction() as session:
             session['_user_id'] = str(payroll_staff)
         report = client.get('/13th-month?year=2026')
-        assert b'RELEASED / RECEIVED' in report.data and b'16153.75' in report.data
-        assert b'Signed master list: Signed 2026 master list' in report.data
+        assert b'TOTAL RELEASED / RECEIVED' in report.data and b'22378.75' in report.data
+        assert b'Breakdown: 13th-month PHP 16153.75' in report.data
+        assert b'Signed master list: Signed acknowledgment PDF THI-664AF3BA' in report.data
         pdf = client.get('/13th-month?year=2026&download=true')
         reader = PdfReader(BytesIO(pdf.data))
         assert len(reader.pages) == 1
         text = reader.pages[0].extract_text()
-        assert '13th-month RELEASED / RECEIVED: PHP 16,153.75 on Dec 17, 2026' in text
-        assert 'Signed list: Signed 2026 master list' in text
+        assert 'TOTAL RELEASED / RECEIVED: PHP 22,378.75 on Dec 17, 2026' in text
+        assert 'Breakdown: 13th-month PHP 16,153.75 | SIL PHP 3,225.00 | Bonus PHP 3,000.00' in text
+        assert 'Signed list: Signed acknowledgment PDF THI-664AF3BA' in text
         assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
         assert 'Christmas bonus proposal: PHP 3,000.00' in text
-        assert 'Total 13th-month RELEASED / RECEIVED: PHP 16,153.75' in text
+        assert 'Total RELEASED / RECEIVED from signed lists: PHP 22,378.75' in text
         assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 22,378.75' in text
         assert 'this report is not proof of payment' not in text
     finally:
         with app.app_context():
+            ThirteenthMonthPaymentRevision.query.filter(
+                ThirteenthMonthPaymentRevision.payment_id.in_(
+                    db.session.query(ThirteenthMonthPayment.id).filter_by(employee_id=payroll_staff, year=2026)
+                )
+            ).delete(synchronize_session=False)
             ThirteenthMonthPayment.query.filter_by(employee_id=payroll_staff, year=2026).delete()
             ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=2026).delete()
             ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff, year=2026).delete()
@@ -1128,7 +1194,7 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
         assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
         assert 'Christmas bonus proposal: PHP 3,000.00' in text
         assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 6,278.75' in text
-        assert 'SIL and bonus are separate proposals; not included in 13th-month received.' in text
+        assert 'SIL and bonus are proposals; not recorded as received.' in text
         assert 'Provisional target: PHP 1,000.00' in text and '(not approved)' in text
         assert 'Other Staff' not in text and 'Excluded Staff' not in text
         with client.session_transaction() as session:

@@ -32,7 +32,7 @@
         {% if incomplete %}
         <p role="alert"><strong>Needs review:</strong> This report is incomplete. Amounts and totals are verified subtotals only, not final 13th-month entitlements.</p>
         {% endif %}
-        <p>The downloadable report shows any recorded 13th-month release and receipt. SIL and Christmas bonus are listed separately as proposals unless paid and recorded separately.</p>
+        <p>The downloadable report shows the total received and its 13th-month, SIL, and bonus breakdown when recorded from the signed acknowledgment list. Unpaid SIL and bonus proposals are not treated as received.</p>
         <form method="get" class="actions">
             <label for="year">Calendar year</label>
             <input id="year" type="number" name="year" min="2000" max="{{ year + 1 }}" value="{{ year }}" required>
@@ -231,8 +231,8 @@
 
     {% if is_admin and year == 2026 %}
     <section class="panel" id="payment-record">
-        <h2>Record 13th-Month Release from Signed Master List</h2>
-        <p>Select only staff whose signed master-list entries confirm they received their approved 13th-month amount. The amount is taken from each approved minimum; this records 13th-month only, not SIL or bonus. This cannot be undone through this form.</p>
+        <h2>Record Payments from Signed Master List</h2>
+        <p>For each selected staff member, verify the 13th-month, SIL, and bonus values against the signed acknowledgment. The total is recorded as received, with each component shown separately.</p>
         <form method="post" action="{{ url_for('record_thirteenth_month_payment') }}" class="record-payment-form">
             <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
             <label>Payment date <input type="date" name="paid_date" value="{{ payment_default_date }}" max="{{ payment_max_date }}" required></label>
@@ -240,17 +240,46 @@
             <label style="display:block"><input type="checkbox" class="select-all-staff"> Select all listed, unpaid staff</label>
             {% for row in rows if row.commitment and not row.payment and not row.employee.is_archived and not row.employee.registration_pending %}
             <input type="hidden" name="expected_commitment_{{ row.employee.id }}" value="{{ row.commitment.id }}">
-            <input type="hidden" name="expected_amount_{{ row.employee.id }}" value="{{ '%.2f'|format(row.commitment.guaranteed_amount) }}">
+            <input type="hidden" name="expected_amount_{{ row.employee.id }}" value="{{ '%.2f'|format(row.offered_amount) }}">
+            <input type="hidden" name="expected_sil_{{ row.employee.id }}" value="{{ '%.2f'|format(row.sil_amount) }}">
+            <input type="hidden" name="expected_bonus_{{ row.employee.id }}" value="{{ '%.2f'|format(row.bonus_amount) }}">
             <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
-                {{ row.employee.full_name() }} ({{ row.employee.company or 'No company' }}) — approved 13th-month PHP {{ '%.2f'|format(row.commitment.guaranteed_amount) }}{% if row.calculation_warnings %} · Needs review{% endif %}
+                {{ row.employee.full_name() }} ({{ row.employee.company or 'No company' }}) — 13th-month PHP {{ '%.2f'|format(row.offered_amount) }} + SIL PHP {{ '%.2f'|format(row.sil_amount) }} + bonus PHP {{ '%.2f'|format(row.bonus_amount) }} = total PHP {{ '%.2f'|format(row.combined_amount) }}{% if row.calculation_warnings %} · Needs review{% endif %}
             </label>
             {% endfor %}
-            {% for row in rows if row.payment %}
-            <p><strong>{{ row.employee.full_name() }}:</strong> RELEASED / RECEIVED PHP {{ '%.2f'|format(row.payment.amount) }} on {{ row.payment.paid_date.strftime('%b %d, %Y') }} · {{ row.payment.source_reference }}</p>
-            {% endfor %}
-            <label style="display:block"><input type="checkbox" name="confirmed" value="1" required> I checked these names and approved amounts against the signed master list; payment was released and received.</label>
-            <button class="btn" type="submit">Record Selected as Released / Received</button>
+            <label style="display:block"><input type="checkbox" name="confirmed" value="1" required> I checked these names and all payment components against the signed master list; payment was released and received.</label>
+            <button class="btn" type="submit">Record Selected Total as Received</button>
         </form>
+        {% for row in rows if row.payment %}
+        <div class="panel">
+            <strong>{{ row.employee.full_name() }}:</strong> TOTAL RECEIVED PHP {{ '%.2f'|format(row.payment.amount) }} on {{ row.payment.paid_date.strftime('%b %d, %Y') }}<br>
+            13th-month PHP {{ '%.2f'|format(row.payment.thirteenth_amount) }} · SIL PHP {{ '%.2f'|format(row.payment.sil_amount) }} · Bonus PHP {{ '%.2f'|format(row.payment.bonus_amount) }}<br>
+            Source: {{ row.payment.source_reference }}
+            {% for revision in payment_revision_history.get(row.payment.id, []) %}
+            <p><small>Audit #{{ revision.id }} · {{ revision.at.strftime('%b %d, %Y %H:%M') }} by {{ revision.actor }}: PHP {{ revision.previous.amount }} → PHP {{ revision.corrected.amount }}. {{ revision.reason }}</small></p>
+            {% endfor %}
+            <details>
+                <summary>Correct received breakdown</summary>
+                <form method="post" action="{{ url_for('correct_thirteenth_month_payment', payment_id=row.payment.id) }}" class="actions">
+                    <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+                    <input type="hidden" name="expected_amount" value="{{ '%.2f'|format(row.payment.amount) }}">
+                    <input type="hidden" name="expected_thirteenth_amount" value="{{ '%.2f'|format(row.payment.thirteenth_amount) }}">
+                    <input type="hidden" name="expected_sil_amount" value="{{ '%.2f'|format(row.payment.sil_amount) }}">
+                    <input type="hidden" name="expected_bonus_amount" value="{{ '%.2f'|format(row.payment.bonus_amount) }}">
+                    <input type="hidden" name="expected_paid_date" value="{{ row.payment.paid_date.isoformat() }}">
+                    <input type="hidden" name="expected_source_reference" value="{{ row.payment.source_reference }}">
+                    <label>13th-month PHP <input type="number" name="thirteenth_amount" min="0.01" step="0.01" value="{{ '%.2f'|format(row.payment.thirteenth_amount) }}" required></label>
+                    <label>SIL PHP <input type="number" name="sil_amount" min="0" step="0.01" value="{{ '%.2f'|format(row.payment.sil_amount) }}" required></label>
+                    <label>Bonus PHP <input type="number" name="bonus_amount" min="0" step="0.01" value="{{ '%.2f'|format(row.payment.bonus_amount) }}" required></label>
+                    <label>Payment date <input type="date" name="paid_date" min="2026-01-01" max="{{ payment_max_date }}" value="{{ row.payment.paid_date.isoformat() }}" required></label>
+                    <label>Signed-list source <input type="text" name="source_reference" maxlength="200" value="{{ row.payment.source_reference if payment_revision_history.get(row.payment.id) else ('Signed acknowledgment PDF THI-664AF3BA' if row.employee.company == 'Trece-Uno' else 'Signed acknowledgment PDF THI-CEAD82C4') }}" required></label>
+                    <label>Correction reason <input type="text" name="reason" maxlength="300" value="Reconciled to signed 2026 acknowledgment PDF" required></label>
+                    <label><input type="checkbox" name="confirmed" value="1" required> I verified the signed list and confirm the corrected amounts were received.</label>
+                    <button class="btn" type="submit" onclick="return confirm('Save this correction and its audit history?');">Save correction</button>
+                </form>
+            </details>
+        </div>
+        {% endfor %}
     </section>
     {% endif %}
 
@@ -279,9 +308,9 @@
                             {% if row.payroll_basic %}<br>Saved payroll basic (no attendance): PHP {{ '%.2f'|format(row.payroll_basic) }}{% endif %}
                             {% if row.historical_basis %}<br><strong>{{ 'Prior payroll ledger' if row.historical_basis.source_type == 'payroll_ledger' else 'Pre-HRIS manual payroll' }} ({{ row.historical_basis.period_start }} to {{ row.historical_basis.period_end }}): PHP {{ '%.2f'|format(row.historical_basic) }}</strong> · {{ row.historical_basis.recorded_days }} days from source (needs review){% endif %}
                             {% if row.provisional_target %}<br><strong>Provisional target: PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}</strong> · Difference from earned: PHP {{ '%.2f'|format(row.provisional_adjustment) }}. Not approved or included in report totals. {{ row.provisional_target.note }}{% endif %}
-                            {% if row.sil_proposal %}<br><strong>SIL proposal ({{ 'unpaid used leave' if row.sil_proposal.kind == 'unpaid_leave' else 'unused leave conversion' }}): {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
-                            {% if row.bonus_amount %}<br><strong>Christmas bonus: PHP {{ '%.2f'|format(row.bonus_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.<br>Proposed total (13th-month + SIL + Christmas bonus): PHP {{ '%.2f'|format(row.combined_amount) }}.{% if row.provisional_target %}<br>Including pending target, SIL and bonus: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float + row.bonus_amount|float) }} (not approved).{% endif %}{% endif %}
-                            {% if row.payment %}<br><strong>13th-month: RELEASED / RECEIVED — PHP {{ '%.2f'|format(row.payment.amount) }}</strong> · {{ row.payment.paid_date.strftime('%b %d, %Y') }} · Signed master list: {{ row.payment.source_reference }}{% else %}<br><strong>13th-month payment status:</strong> Not recorded in HRIS.{% endif %}
+                            {% if row.sil_proposal %}<br><strong>SIL proposal ({{ 'unpaid used leave' if row.sil_proposal.kind == 'unpaid_leave' else 'unused leave conversion' }}): {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic;{% if row.payment and row.payment.sil_amount > 0 %} paid per signed list.{% else %} not recorded as paid.{% endif %}{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
+                            {% if row.bonus_amount %}<br><strong>Christmas bonus: PHP {{ '%.2f'|format(row.bonus_amount) }}</strong> · Separate from 13th-month basic;{% if row.payment and row.payment.bonus_amount > 0 %} paid per signed list.{% else %} not recorded as paid.{% endif %}<br>Proposed total (13th-month + SIL + Christmas bonus): PHP {{ '%.2f'|format(row.combined_amount) }}.{% if row.provisional_target %}<br>Including pending target, SIL and bonus: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float + row.bonus_amount|float) }} (not approved).{% endif %}{% endif %}
+                            {% if row.payment %}<br><strong>TOTAL RELEASED / RECEIVED — PHP {{ '%.2f'|format(row.payment.amount) }}</strong> · {{ row.payment.paid_date.strftime('%b %d, %Y') }}<br>Breakdown: 13th-month PHP {{ '%.2f'|format(row.payment.thirteenth_amount) }} · SIL PHP {{ '%.2f'|format(row.payment.sil_amount) }} · Bonus PHP {{ '%.2f'|format(row.payment.bonus_amount) }}<br>Signed master list: {{ row.payment.source_reference }}{% else %}<br><strong>13th-month payment status:</strong> Not recorded in HRIS.{% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>

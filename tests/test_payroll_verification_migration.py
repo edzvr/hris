@@ -236,3 +236,37 @@ def test_thirteenth_month_payment_migration_is_idempotent():
             migration.upgrade()
             migration.upgrade()
         assert 'thirteenth_month_payments' in sa.inspect(connection).get_table_names()
+
+
+def test_thirteenth_month_payment_breakdown_migration_backfills_and_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'c2d3e4f5a6b7_payment_breakdown_audit.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_payment_breakdown_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.exec_driver_sql('CREATE TABLE employees (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql('CREATE TABLE thirteenth_month_commitments (id INTEGER PRIMARY KEY)')
+        connection.exec_driver_sql(
+            'CREATE TABLE thirteenth_month_payments ('
+            'id INTEGER PRIMARY KEY, employee_id INTEGER, commitment_id INTEGER, year INTEGER, '
+            'amount NUMERIC(12, 2), paid_date DATE, source_reference VARCHAR(200), '
+            'recorded_by INTEGER, recorded_at DATETIME)'
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO thirteenth_month_payments (id, amount) VALUES (1, 16153.75)"
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        columns = {column['name'] for column in sa.inspect(connection).get_columns('thirteenth_month_payments')}
+        assert {'thirteenth_amount', 'sil_amount', 'bonus_amount'} <= columns
+        row = connection.exec_driver_sql(
+            'SELECT amount, thirteenth_amount, sil_amount, bonus_amount '
+            'FROM thirteenth_month_payments WHERE id = 1'
+        ).one()
+        assert tuple(row) == (16153.75, 16153.75, 0, 0)
+        assert 'thirteenth_month_payment_revisions' in sa.inspect(connection).get_table_names()
