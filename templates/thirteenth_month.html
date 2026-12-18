@@ -8,6 +8,7 @@
         body { font-family: Arial, sans-serif; background: #f4f7f6; margin: 0; padding: 24px; }
         .page { max-width: 1100px; margin: 0 auto; }
         .panel { background: #fff; padding: 20px; margin-bottom: 18px; border: 1px solid #d6dfdc; }
+        .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
         table { width: 100%; border-collapse: collapse; margin-top: 16px; }
         th, td { border: 1px solid #d6dfdc; padding: 10px; text-align: right; }
         th:first-child, td:first-child { text-align: left; }
@@ -16,6 +17,12 @@
         .btn { display: inline-block; padding: 9px 13px; background: #2879ad; color: #fff; text-decoration: none; border: 0; cursor: pointer; }
         input { padding: 8px; }
         .total { font-weight: 700; background: #eef6f2; }
+        @media (max-width: 600px) {
+            body { padding: 10px; }
+            .panel { padding: 12px; }
+            .actions { align-items: stretch; }
+            .actions input { box-sizing: border-box; max-width: 100%; }
+        }
     </style>
 </head>
 <body>
@@ -284,6 +291,7 @@
     {% endif %}
 
     <section class="panel">
+        <div class="table-wrap">
         <table>
             <thead>
                 <tr>
@@ -333,6 +341,7 @@
                 </tr>
             </tbody>
         </table>
+        </div>
     </section>
 
     <p><a href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
