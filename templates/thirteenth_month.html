@@ -32,7 +32,7 @@
         {% if incomplete %}
         <p role="alert"><strong>Needs review:</strong> This report is incomplete. Amounts and totals are verified subtotals only, not final 13th-month entitlements.</p>
         {% endif %}
-        <p>The downloadable report includes any SIL and Christmas bonus proposals. These are separate from 13th-month pay and are not proof of payment.</p>
+        <p>The downloadable report shows any recorded 13th-month release and receipt. SIL and Christmas bonus are listed separately as proposals unless paid and recorded separately.</p>
         <form method="get" class="actions">
             <label for="year">Calendar year</label>
             <input id="year" type="number" name="year" min="2000" max="{{ year + 1 }}" value="{{ year }}" required>
@@ -229,6 +229,31 @@
     </section>
     {% endif %}
 
+    {% if is_admin and year == 2026 %}
+    <section class="panel" id="payment-record">
+        <h2>Record 13th-Month Release from Signed Master List</h2>
+        <p>Select only staff whose signed master-list entries confirm they received their approved 13th-month amount. The amount is taken from each approved minimum; this records 13th-month only, not SIL or bonus. This cannot be undone through this form.</p>
+        <form method="post" action="{{ url_for('record_thirteenth_month_payment') }}" class="record-payment-form">
+            <input type="hidden" name="csrf_token" value="{{ acknowledgment_csrf }}">
+            <label>Payment date <input type="date" name="paid_date" value="{{ payment_default_date }}" max="{{ payment_max_date }}" required></label>
+            <label>Signed-list source <input type="text" name="source_reference" maxlength="200" value="Signed 2026 13th-month master acknowledgment list" required></label>
+            <label style="display:block"><input type="checkbox" class="select-all-staff"> Select all listed, unpaid staff</label>
+            {% for row in rows if row.commitment and not row.payment and not row.employee.is_archived and not row.employee.registration_pending %}
+            <input type="hidden" name="expected_commitment_{{ row.employee.id }}" value="{{ row.commitment.id }}">
+            <input type="hidden" name="expected_amount_{{ row.employee.id }}" value="{{ '%.2f'|format(row.commitment.guaranteed_amount) }}">
+            <label style="display:block"><input type="checkbox" name="employee_id" value="{{ row.employee.id }}">
+                {{ row.employee.full_name() }} ({{ row.employee.company or 'No company' }}) — approved 13th-month PHP {{ '%.2f'|format(row.commitment.guaranteed_amount) }}{% if row.calculation_warnings %} · Needs review{% endif %}
+            </label>
+            {% endfor %}
+            {% for row in rows if row.payment %}
+            <p><strong>{{ row.employee.full_name() }}:</strong> RELEASED / RECEIVED PHP {{ '%.2f'|format(row.payment.amount) }} on {{ row.payment.paid_date.strftime('%b %d, %Y') }} · {{ row.payment.source_reference }}</p>
+            {% endfor %}
+            <label style="display:block"><input type="checkbox" name="confirmed" value="1" required> I checked these names and approved amounts against the signed master list; payment was released and received.</label>
+            <button class="btn" type="submit">Record Selected as Released / Received</button>
+        </form>
+    </section>
+    {% endif %}
+
     <section class="panel">
         <table>
             <thead>
@@ -256,6 +281,7 @@
                             {% if row.provisional_target %}<br><strong>Provisional target: PHP {{ '%.2f'|format(row.provisional_target.target_amount) }}</strong> · Difference from earned: PHP {{ '%.2f'|format(row.provisional_adjustment) }}. Not approved or included in report totals. {{ row.provisional_target.note }}{% endif %}
                             {% if row.sil_proposal %}<br><strong>SIL proposal ({{ 'unpaid used leave' if row.sil_proposal.kind == 'unpaid_leave' else 'unused leave conversion' }}): {{ row.sil_proposal.days }} days × PHP {{ '%.2f'|format(row.sil_proposal.daily_rate) }} = PHP {{ '%.2f'|format(row.sil_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.{% if row.provisional_target %}<br>Provisional target plus SIL: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float) }} (not approved).{% else %}<br>Proposed 13th-month plus SIL: PHP {{ '%.2f'|format(row.offered_amount + row.sil_amount|float) }}.{% endif %}{% endif %}
                             {% if row.bonus_amount %}<br><strong>Christmas bonus: PHP {{ '%.2f'|format(row.bonus_amount) }}</strong> · Separate from 13th-month basic; not recorded as paid.<br>Proposed total (13th-month + SIL + Christmas bonus): PHP {{ '%.2f'|format(row.combined_amount) }}.{% if row.provisional_target %}<br>Including pending target, SIL and bonus: PHP {{ '%.2f'|format(([row.provisional_target.target_amount|float, row.offered_amount]|max) + row.sil_amount|float + row.bonus_amount|float) }} (not approved).{% endif %}{% endif %}
+                            {% if row.payment %}<br><strong>13th-month: RELEASED / RECEIVED — PHP {{ '%.2f'|format(row.payment.amount) }}</strong> · {{ row.payment.paid_date.strftime('%b %d, %Y') }} · Signed master list: {{ row.payment.source_reference }}{% else %}<br><strong>13th-month payment status:</strong> Not recorded in HRIS.{% endif %}
                         </small></div>
                         {% if row.calculation_warnings %}
                         <div><strong>Needs review</strong>
@@ -283,8 +309,9 @@
     <p><a href="{{ url_for('dashboard_admin') if is_admin else url_for('dashboard_staff') }}">Back to Dashboard</a></p>
 </main>
 <script>
-document.querySelectorAll('.group-acknowledgment-form').forEach(function (form) {
+document.querySelectorAll('.group-acknowledgment-form, .record-payment-form').forEach(function (form) {
     const selectAll = form.querySelector('.select-all-staff');
+    if (!selectAll) return;
     const staff = Array.from(form.querySelectorAll('input[name="employee_id"]'));
     selectAll.addEventListener('change', function () {
         staff.forEach(function (checkbox) { checkbox.checked = selectAll.checked; });

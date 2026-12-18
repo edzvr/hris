@@ -332,6 +332,7 @@ from models import (
     Payroll,
     ThirteenthMonthCommitment,
     ThirteenthMonthCommitmentRevision,
+    ThirteenthMonthPayment,
     ThirteenthMonthHistoricalBasis,
     ThirteenthMonthHistoricalRevision,
     ThirteenthMonthProvisionalTarget,
@@ -7787,6 +7788,7 @@ def thirteenth_month_review_fingerprint(row):
         row['offered_amount'], row['projected_days'], row['projected_rate'],
         commitment.id if commitment else None,
         str(commitment.guaranteed_amount) if commitment else None, row['calculation_warnings'],
+        row.get('payment').id if row.get('payment') else None,
         row['period_end'].isoformat(),
         row['historical_basic'],
         sil.id if sil else None,
@@ -7815,6 +7817,12 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         item.employee_id: item
         for item in ThirteenthMonthCommitment.query.filter_by(year=year).all()
     }
+    payment_query = ThirteenthMonthPayment.query.filter_by(year=year)
+    if employee_id is not None:
+        payment_query = payment_query.filter_by(employee_id=employee_id)
+    payments = {}
+    for payment in payment_query.order_by(ThirteenthMonthPayment.id.desc()).all():
+        payments.setdefault(payment.employee_id, payment)
     historical = {
         item.employee_id: item
         for item in ThirteenthMonthHistoricalBasis.query.filter_by(year=year).all()
@@ -8025,6 +8033,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
         if payroll_periods:
             source = 'mixed' if attendance_basic_by_date else 'payroll'
         commitment = commitments.get(employee.id)
+        payment = payments.get(employee.id)
         projected_days = 0
         projected_rate = 0.0
         projection_error = False
@@ -8041,6 +8050,7 @@ def build_thirteenth_month_rows(year, employee_id=None, through_date=None):
             'projected_rate': projected_rate,
             'projection_error': projection_error,
             'commitment': commitment,
+            'payment': payment,
             'payroll_periods': payroll_periods,
             'attendance_basic': round(attendance_basic, 2),
             'payroll_basic': round(payroll_basic, 2),
@@ -8137,6 +8147,11 @@ def thirteenth_month_pdf(year, rows, verification):
         row_height += 10 * sum(bool(row.get(key)) for key in ('payroll_basic', 'historical_basis', 'provisional_target'))
         if supplemental:
             row_height += 44
+        row_height += 11
+        if row.get('payment'):
+            row_height += 10 * len(simpleSplit(
+                f'Signed list: {row["payment"].source_reference}', 'Helvetica', 7, 490
+            ))
         if row['calculation_warnings']:
             row_height += 16 + 12 * sum(
                 len(simpleSplit(warning, 'Helvetica', 8, 490)) for warning in row['calculation_warnings']
@@ -8197,8 +8212,20 @@ def thirteenth_month_pdf(year, rows, verification):
                 50, y, f'Proposed total (13th-month + SIL + Christmas bonus): PHP {row["combined_amount"]:,.2f}'
             )
             y -= 11
-            pdf.drawString(50, y, 'SIL and bonus are separate proposals; this report is not proof of payment.')
+            pdf.drawString(50, y, 'SIL and bonus are separate proposals; not included in 13th-month received.')
             y -= 11
+        payment = row.get('payment')
+        if payment:
+            pdf.drawString(
+                50, y, f'13th-month RELEASED / RECEIVED: PHP {payment.amount:,.2f} on {payment.paid_date:%b %d, %Y}'
+            )
+            y -= 10
+            for line in simpleSplit(f'Signed list: {payment.source_reference}', 'Helvetica', 7, 490):
+                pdf.drawString(50, y, line)
+                y -= 10
+        else:
+            pdf.drawString(50, y, '13th-month payment status: Not recorded in HRIS')
+        y -= 11
         y -= 4
         pdf.setFont('Helvetica', 9)
         if row['calculation_warnings']:
@@ -8219,6 +8246,10 @@ def thirteenth_month_pdf(year, rows, verification):
 
     total_basic = sum(row['basic_pay'] for row in rows)
     total_thirteenth = sum(row['thirteenth_month'] for row in rows)
+    total_received = sum(
+        (row['payment'].amount for row in rows if row.get('payment')),
+        Decimal('0.00'),
+    )
     if y < 110:
         pdf.showPage()
         y = 750
@@ -8229,6 +8260,7 @@ def thirteenth_month_pdf(year, rows, verification):
     pdf.drawRightString(330, max(y - 16, 54), f'PHP {total_basic:,.2f}')
     pdf.drawRightString(430, max(y - 16, 54), f'PHP {total_thirteenth:,.2f}')
     pdf.drawRightString(540, max(y - 16, 54), f'PHP {sum(row["offered_amount"] for row in rows):,.2f}')
+    pdf.drawString(50, max(y - 30, 42), f'Total 13th-month RELEASED / RECEIVED: PHP {total_received:,.2f}')
     pdf.setFont('Helvetica-Oblique', 8)
     pdf.drawString(50, 35, f'Document ID: {verification["document_id"]}')
     pdf.drawString(50, 23, 'Scan QR to verify this report.')
@@ -8563,6 +8595,76 @@ def thirteenth_month_acknowledgment():
         download_name=secure_filename(f'13th_Month_Acknowledgment_{company}_{year}_{action}.pdf'),
         mimetype='application/pdf',
     )
+
+
+@app.route('/13th-month/record-payment', methods=['POST'])
+@login_required
+def record_thirteenth_month_payment():
+    if not can_manage_admin_payroll(current_user):
+        abort(403)
+    token = session.get('thirteenth_ack_csrf', '')
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
+    selected_values = request.form.getlist('employee_id')
+    if (not selected_values
+            or any(len(value) > 10 or not value.isascii() or not value.isdigit() for value in selected_values)
+            or request.form.get('confirmed') != '1'):
+        abort(400, 'Select staff from the signed master list and confirm the payment records.')
+    selected = {int(value) for value in selected_values}
+    if len(selected) != len(selected_values):
+        abort(400, 'Select each staff member only once.')
+    try:
+        paid_date = date.fromisoformat(request.form.get('paid_date', ''))
+    except ValueError:
+        abort(400, 'Enter the actual payment date.')
+    source = request.form.get('source_reference', '').strip()
+    today = thirteenth_month_as_of()
+    if not date(2026, 1, 1) <= paid_date <= today or not 0 < len(source) <= 200:
+        abort(400, 'Payment date and signed-list reference are required.')
+    try:
+        for employee_id in sorted(selected):
+            lock_attendance_employee(employee_id)
+        db.session.expire_all()
+        rows = {
+            row['employee'].id: row
+            for row in build_thirteenth_month_rows(
+                2026, through_date=thirteenth_month_report_end(2026)
+            )
+            if row['employee'].id in selected
+            and not row['employee'].is_archived
+            and not row['employee'].registration_pending
+        }
+        if len(rows) != len(selected):
+            abort(409, 'Staff selection changed. Reload the report and check the signed list again.')
+        for employee_id in sorted(selected):
+            row = rows[employee_id]
+            commitment = row['commitment']
+            if commitment is None:
+                abort(409, f'{row["employee"].full_name()} has no approved 13th-month amount to record.')
+            if row['payment'] is not None:
+                abort(409, f'{row["employee"].full_name()} already has a recorded 13th-month payment.')
+            expected_commitment = request.form.get(f'expected_commitment_{employee_id}', type=int)
+            expected_amount = request.form.get(f'expected_amount_{employee_id}', '').strip()
+            if (expected_commitment != commitment.id
+                    or expected_amount != f'{commitment.guaranteed_amount:.2f}'):
+                abort(409, f'{row["employee"].full_name()} amount changed. Reload and verify the signed list.')
+            if row['provisional_target'] is not None:
+                abort(409, f'{row["employee"].full_name()} has an unresolved provisional target.')
+        for employee_id in sorted(selected):
+            row = rows[employee_id]
+            commitment = row['commitment']
+            db.session.add(ThirteenthMonthPayment(
+                employee_id=employee_id, commitment_id=commitment.id, year=2026,
+                amount=commitment.guaranteed_amount, paid_date=paid_date,
+                source_reference=source, recorded_by=current_user.id,
+            ))
+        db.session.commit()
+        flash(f'Recorded 13th-month received status for {len(selected)} staff from the signed master list.', 'success')
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not record signed 13th-month payments.')
+        abort(500, '13th-month payment records could not be saved.')
+    return redirect(url_for('thirteenth_month', year=2026, _anchor='payment-record'))
 
 
 @app.route('/13th-month/pre-hris', methods=['POST'])
@@ -8941,6 +9043,8 @@ def thirteenth_month():
         rows=rows,
         year=year,
         report_end=report_end,
+        payment_default_date=thirteenth_month_as_of() - timedelta(days=1),
+        payment_max_date=thirteenth_month_as_of(),
         total_basic=total_basic,
         total_thirteenth=total_thirteenth,
         incomplete=any(row['calculation_warnings'] for row in rows),

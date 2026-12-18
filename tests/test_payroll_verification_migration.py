@@ -220,3 +220,19 @@ def test_commitment_revision_migration_is_idempotent():
             migration.upgrade()
             migration.upgrade()
         assert 'thirteenth_month_commitment_revisions' in sa.inspect(connection).get_table_names()
+
+
+def test_thirteenth_month_payment_migration_is_idempotent():
+    migration_path = (
+        Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+        / 'b1c2d3e4f5a6_thirteenth_month_payments.py'
+    )
+    spec = importlib.util.spec_from_file_location('thirteenth_month_payment_migration', migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+            migration.upgrade()
+        assert 'thirteenth_month_payments' in sa.inspect(connection).get_table_names()

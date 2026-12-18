@@ -1,5 +1,6 @@
 import json
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ from hris import (
     thirteenth_month_receipt_body,
     thirteenth_month_review_fingerprint,
 )
-from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthCommitmentRevision, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
+from models import Attendance, DailyRateHistory, Employee, Holiday, HRDocument, Payroll, PayslipVerification, ThirteenthMonthCommitment, ThirteenthMonthCommitmentRevision, ThirteenthMonthPayment, ThirteenthMonthHistoricalBasis, ThirteenthMonthHistoricalRevision, ThirteenthMonthProvisionalTarget, ThirteenthMonthSILProposal, ThirteenthMonthChristmasBonus, db
 
 
 @pytest.mark.parametrize(('amount', 'words'), [
@@ -845,6 +846,89 @@ def test_prior_payroll_ledger_replaces_pending_target_without_double_counting(pa
             db.session.commit()
 
 
+def test_signed_master_list_payment_appears_in_staff_report_and_pdf(payroll_staff, monkeypatch):
+    monkeypatch.setattr('hris.thirteenth_month_as_of', lambda: date(2026, 12, 18))
+    with app.app_context():
+        admin = Employee(first_name='Payment', last_name='Admin', role='admin')
+        db.session.add(admin)
+        db.session.flush()
+        commitment = ThirteenthMonthCommitment(
+            employee_id=payroll_staff, year=2026, guaranteed_amount=16153.75,
+            earned_basic_at_approval=193845, projected_days=0, projected_daily_rate=0,
+            as_of=date(2026, 12, 16), approved_by=admin.id,
+        )
+        db.session.add_all([
+            commitment,
+            ThirteenthMonthSILProposal(
+                employee_id=payroll_staff, year=2026, days=5, daily_rate=645,
+                kind='cash_conversion', note='Separate SIL proposal', recorded_by=admin.id,
+            ),
+            ThirteenthMonthChristmasBonus(
+                employee_id=payroll_staff, year=2026, amount=3000, recorded_by=admin.id,
+            ),
+        ])
+        db.session.commit()
+        admin_id, commitment_id = admin.id, commitment.id
+    client = app.test_client()
+    payload = {
+        'csrf_token': 'token', 'employee_id': str(payroll_staff), 'paid_date': '2026-12-17',
+        'source_reference': 'Signed 2026 master list', 'confirmed': '1',
+        f'expected_commitment_{payroll_staff}': str(commitment_id),
+        f'expected_amount_{payroll_staff}': '16153.75',
+    }
+    try:
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+            session['_fresh'] = True
+            session['thirteenth_ack_csrf'] = 'token'
+        assert client.post('/13th-month/record-payment', data=payload).status_code == 403
+        with client.session_transaction() as session:
+            session['_user_id'] = str(admin_id)
+        admin_report = client.get('/13th-month?year=2026')
+        assert b'Record 13th-Month Release from Signed Master List' in admin_report.data
+        assert b'16153.75' in admin_report.data
+        assert client.post('/13th-month/record-payment', data={**payload, 'csrf_token': 'bad'}).status_code == 400
+        assert client.post('/13th-month/record-payment', data={
+            **payload, f'expected_amount_{payroll_staff}': '1.00',
+        }).status_code == 409
+        assert client.post('/13th-month/record-payment', data={
+            **payload, 'paid_date': '2026-12-19',
+        }).status_code == 400
+        with app.app_context():
+            assert ThirteenthMonthPayment.query.filter_by(employee_id=payroll_staff).count() == 0
+        assert client.post('/13th-month/record-payment', data=payload).status_code == 302
+        assert client.post('/13th-month/record-payment', data=payload).status_code == 409
+        with app.app_context():
+            payment = ThirteenthMonthPayment.query.filter_by(employee_id=payroll_staff, year=2026).one()
+            assert payment.amount == Decimal('16153.75')
+            assert payment.paid_date == date(2026, 12, 17) and payment.commitment_id == commitment_id
+        with client.session_transaction() as session:
+            session['_user_id'] = str(payroll_staff)
+        report = client.get('/13th-month?year=2026')
+        assert b'RELEASED / RECEIVED' in report.data and b'16153.75' in report.data
+        assert b'Signed master list: Signed 2026 master list' in report.data
+        pdf = client.get('/13th-month?year=2026&download=true')
+        reader = PdfReader(BytesIO(pdf.data))
+        assert len(reader.pages) == 1
+        text = reader.pages[0].extract_text()
+        assert '13th-month RELEASED / RECEIVED: PHP 16,153.75 on Dec 17, 2026' in text
+        assert 'Signed list: Signed 2026 master list' in text
+        assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
+        assert 'Christmas bonus proposal: PHP 3,000.00' in text
+        assert 'Total 13th-month RELEASED / RECEIVED: PHP 16,153.75' in text
+        assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 22,378.75' in text
+        assert 'this report is not proof of payment' not in text
+    finally:
+        with app.app_context():
+            ThirteenthMonthPayment.query.filter_by(employee_id=payroll_staff, year=2026).delete()
+            ThirteenthMonthCommitment.query.filter_by(employee_id=payroll_staff, year=2026).delete()
+            ThirteenthMonthSILProposal.query.filter_by(employee_id=payroll_staff, year=2026).delete()
+            ThirteenthMonthChristmasBonus.query.filter_by(employee_id=payroll_staff, year=2026).delete()
+            PayslipVerification.query.filter(PayslipVerification.employee_id.in_([admin_id, payroll_staff])).delete(synchronize_session=False)
+            db.session.delete(db.session.get(Employee, admin_id))
+            db.session.commit()
+
+
 def test_pre_hris_rounding_reconciles_printed_amounts_and_half_cents(payroll_staff):
     with app.app_context():
         admin = Employee(first_name='Rounding', last_name='Admin', role='admin')
@@ -1044,7 +1128,7 @@ def test_christmas_bonus_is_separate_and_invalidates_old_group_review(payroll_st
         assert 'SIL proposal (unused leave conversion): 5.00 days x PHP 645.00 = PHP 3,225.00' in text
         assert 'Christmas bonus proposal: PHP 3,000.00' in text
         assert 'Proposed total (13th-month + SIL + Christmas bonus): PHP 6,278.75' in text
-        assert 'SIL and bonus are separate proposals; this report is not proof of payment.' in text
+        assert 'SIL and bonus are separate proposals; not included in 13th-month received.' in text
         assert 'Provisional target: PHP 1,000.00' in text and '(not approved)' in text
         assert 'Other Staff' not in text and 'Excluded Staff' not in text
         with client.session_transaction() as session:
