@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
 from html.parser import HTMLParser
+import re
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -344,6 +345,57 @@ def test_priority_queues_show_only_pending_requests_for_selected_company_across_
     with client.session_transaction() as session:
         session['_user_id'] = str(first_id)
     assert client.get('/admin/pending-requests/overtime').status_code == 403
+
+
+def test_admin_request_views_show_recorded_filing_times_in_manila(cutoff_people):
+    admin_id, first_id, second_id, _ = cutoff_people
+    with app.app_context():
+        ot = OTApplication.query.filter_by(employee_id=first_id, reason='Work').one()
+        leave = LeaveRequest.query.filter_by(employee_id=second_id, status='Pending').one()
+        loan = Loan.query.filter_by(employee_id=first_id, reason='Current cutoff').one()
+        missing_loan = Loan.query.filter_by(employee_id=first_id, reason='Outside cutoff').one()
+        ot.created_at = datetime(2026, 10, 6, 18, 45)
+        leave.date_filed = datetime(2026, 10, 6, 19, 45)
+        loan.date_filed = datetime(2026, 10, 6, 20, 45)
+        missing_loan.date_filed = None
+        db.session.add(Loan(
+            employee_id=first_id, amount=100, date_needed=TODAY, reason='Prior balance',
+            status='Approved', loan_type='Prior-System Balance', date_filed=datetime(2026, 10, 6),
+        ))
+        db.session.commit()
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(admin_id)
+        session['_fresh'] = True
+
+    def row_for(html, text):
+        return next(row for row in re.findall(r'<tr\b[^>]*>.*?</tr>', html, re.DOTALL) if text in row)
+
+    for kind, marker, timestamp in (
+        ('overtime', 'Work', '2026-10-07 02:45 AM'),
+        ('leave', 'SIL', '2026-10-07 03:45 AM'),
+        ('loan', 'Current cutoff', '2026-10-07 04:45 AM'),
+    ):
+        response = client.get(f'/admin/pending-requests/{kind}')
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert 'Recorded / Filed (PHT)' in html
+        assert timestamp in row_for(html, marker)
+
+    loan_queue = client.get('/admin/pending-requests/loan').get_data(as_text=True)
+    assert 'N/A' in row_for(loan_queue, 'Outside cutoff')
+
+    leave_page = client.get('/leave').get_data(as_text=True)
+    assert '2026-10-07 03:45 AM' in row_for(leave_page, 'Pending')
+    loan_page = client.get('/loan').get_data(as_text=True)
+    assert '2026-10-07 04:45 AM' in row_for(loan_page, 'Current cutoff')
+    assert 'N/A' in row_for(loan_page, 'Prior balance')
+
+    dashboard = client.get('/dashboard_admin')
+    assert dashboard.status_code == 200
+    assert b'2026-10-07 03:45 AM' in dashboard.data
+    assert b'2026-10-07 04:45 AM' in dashboard.data
 
 
 def test_review_from_pending_queue_returns_to_same_company(cutoff_people):

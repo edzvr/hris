@@ -86,7 +86,7 @@
         <div class="record-scroll">
             <table>
                 <thead>
-                    <tr><th>Application</th><th>Employee</th><th>Company</th><th>Amount</th><th>Deduction per Cutoff</th><th>Reason</th><th>Date Needed</th><th>Actions</th></tr>
+                    <tr><th>Application</th><th>Employee</th><th>Company</th><th>Amount</th><th>Deduction per Cutoff</th><th>Reason</th><th>Date Needed</th><th>Filed (PHT)</th><th>Actions</th></tr>
                 </thead>
                 <tbody>
                     {% for application in pending_loan_applications %}
@@ -98,6 +98,7 @@
                         <td>₱{{ application.deduction_per_cutoff|currency }}</td>
                         <td>{{ application.reason }}</td>
                         <td>{{ application.date_needed }}</td>
+                        <td>{{ application.date_filed|manila_datetime }}</td>
                         <td>
                             <form action="{{ url_for('approve_loan', id=application.id) }}" method="POST">
                                 <button type="submit" class="btn">Approve &amp; Add to Balance</button>
@@ -231,7 +232,7 @@
     <h2>Loan Details</h2>
     <p>Pending requests are not yet included in the employee balance. Admin approval adds the requested amount once to Current Outstanding; payroll deductions reduce it when payroll is finalized.</p>
     <div class="record-scroll"><table>
-        <tr>{% if current_user.role.lower() == 'admin' %}<th>Employee</th>{% endif %}<th>Reference</th><th>Type</th><th>Amount</th><th>Reason</th><th>Date Needed</th><th>Status</th>
+        <tr>{% if current_user.role.lower() == 'admin' %}<th>Employee</th>{% endif %}<th>Reference</th><th>Type</th><th>Amount</th><th>Reason</th><th>Date Needed</th>{% if current_user.role.lower() == 'admin' %}<th>Filed (PHT)</th>{% endif %}<th>Status</th>
             {% if current_user.role.lower() == 'admin' %}<th class="no-print">Action</th>{% endif %}
         </tr>
         {% for l in loans|selectattr('employee_id', 'equalto', employee.id) %}
@@ -242,6 +243,7 @@
             <td>₱{{ l.amount|currency }}</td>
             <td>{{ l.reason }}<br><small>Deduction: ₱{{ l.deduction_per_cutoff|currency }} per cutoff</small></td>
             <td>{{ l.date_needed }}</td>
+            {% if current_user.role.lower() == 'admin' %}<td>{{ 'N/A' if l.loan_type == 'Prior-System Balance' else l.date_filed|manila_datetime }}</td>{% endif %}
             <td>
                 {% if l.status == "Approved" %}
                     <span style="color:green; font-weight:bold;">Approved</span>

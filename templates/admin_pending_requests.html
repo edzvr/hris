@@ -39,7 +39,7 @@
     {% if items %}
     <div class="table-scroll">
       <table>
-        <thead><tr><th>Employee</th><th>Company</th><th>Date / Details</th><th>Reason</th><th>Review</th></tr></thead>
+        <thead><tr><th>Employee</th><th>Company</th><th>Date / Details</th><th>Recorded / Filed (PHT)</th><th>Reason</th><th>Review</th></tr></thead>
         <tbody>
           {% for item in items %}
           <tr>
@@ -57,6 +57,7 @@
               Cutoff: {{ item.cutoff_start }} to {{ item.cutoff_end }}
               {% endif %}
             </td>
+            <td>{{ (item.date_filed if kind in ['leave', 'loan'] else item.created_at)|manila_datetime }}</td>
             <td class="details">{{ item.reason or 'No reason provided' }}</td>
             <td>
               {% if kind == 'overtime' %}

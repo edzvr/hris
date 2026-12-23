@@ -29,13 +29,14 @@
     <p class="intro">{{ corrections|length }} pending correction request(s).</p>
     <div class="table-scroll">
       <table>
-        <thead><tr><th>Employee</th><th>Company</th><th>Date</th><th>Requested In</th><th>Requested Out</th><th>Reason</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Employee</th><th>Company</th><th>Attendance Date</th><th>Filed (PHT)</th><th>Requested In</th><th>Requested Out</th><th>Reason</th><th>Actions</th></tr></thead>
         <tbody>
           {% for item in corrections %}
           <tr>
             <td>{{ item.employee.full_name() }}</td>
             <td>{{ item.employee.company or 'No company' }}</td>
             <td>{{ item.correction_date }}</td>
+            <td>{{ item.created_at|manila_datetime }}</td>
             <td>{{ item.requested_clock_in.strftime('%I:%M %p') if item.requested_clock_in else 'N/A' }}</td>
             <td>{{ item.requested_clock_out.strftime('%I:%M %p') if item.requested_clock_out else 'N/A' }}</td>
             <td>{{ item.reason }}</td>
@@ -45,7 +46,7 @@
             </td>
           </tr>
           {% else %}
-          <tr><td class="empty" colspan="7">No pending attendance corrections.</td></tr>
+          <tr><td class="empty" colspan="8">No pending attendance corrections.</td></tr>
           {% endfor %}
         </tbody>
       </table>

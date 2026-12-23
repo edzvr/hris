@@ -41,6 +41,7 @@ def test_submitted_correction_is_visible_to_admin_across_company_filter():
             requested_clock_out=datetime.combine(correction_date, datetime.min.time()).replace(hour=17),
             reason='Missing clock out',
             status='pending',
+            created_at=datetime.combine(correction_date + timedelta(days=1), datetime.min.time()).replace(hour=18, minute=45),
         )
         db.session.add(correction)
         db.session.commit()
@@ -61,6 +62,10 @@ def test_submitted_correction_is_visible_to_admin_across_company_filter():
         assert corrections.status_code == 200
         assert f'/admin/attendance-correction/{correction_id}/approve'.encode() in corrections.data
         assert b'Visible Staff' in corrections.data
+        assert b'Attendance Date' in corrections.data and b'Filed (PHT)' in corrections.data
+        assert correction_date.isoformat().encode() in corrections.data
+        filed_date = (correction_date + timedelta(days=2)).isoformat()
+        assert f'{filed_date} 02:45 AM'.encode() in corrections.data
     finally:
         with app.app_context():
             db.session.rollback()

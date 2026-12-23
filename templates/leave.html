@@ -67,7 +67,7 @@
     <table>
         <tr>
             {% if current_user.role.lower() == 'admin' and not print_mode %}
-                <th>Employee</th>
+                <th>Employee</th><th>Filed (PHT)</th>
             {% endif %}
             <th>Type</th><th>Days</th><th>Start</th><th>End</th><th>Reason</th><th>Status</th><th>Paid?</th>
             {% if current_user.role.lower() == 'admin' and not print_mode %}
@@ -78,6 +78,7 @@
         <tr>
             {% if current_user.role.lower() == 'admin' and not print_mode %}
                 <td>{{ leave.employee.first_name }} {{ leave.employee.last_name }}</td>
+                <td>{{ leave.date_filed|manila_datetime }}</td>
             {% endif %}
             <td>{{ leave.leave_type }}</td>
             <td>{{ leave.days }}</td>

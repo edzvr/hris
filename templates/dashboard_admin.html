@@ -444,12 +444,12 @@
       <p>Pending Leave Requests: <strong>{{ pending_leaves }}</strong></p>
       <div class="admin-table-scroll" role="region" aria-label="Leave requests table" tabindex="0">
       <table>
-        <tr><th>Employee</th><th>Type</th><th>Date Filed</th><th>Status</th><th>Actions</th></tr>
+        <tr><th>Employee</th><th>Type</th><th>Filed (PHT)</th><th>Status</th><th>Actions</th></tr>
         {% for leave in pending_leaves_list %}
         <tr>
           <td>{{ leave.employee.first_name }} {{ leave.employee.last_name }}</td>
           <td>{{ leave.type }}</td>
-          <td>{{ leave.date_filed.strftime('%Y-%m-%d') }}</td>
+          <td>{{ leave.date_filed|manila_datetime }}</td>
           <td>{{ leave.status }}</td>
           <td>
             <a href="{{ url_for('approve_leave', id=leave.id) }}" class="btn">Approve</a>
@@ -472,12 +472,12 @@
       <p>Pending Loan Requests: <strong>{{ pending_loans }}</strong></p>
       <div class="admin-table-scroll" role="region" aria-label="Loan requests table" tabindex="0">
       <table>
-        <tr><th>Employee</th><th>Amount</th><th>Date Filed</th><th>Status</th><th>Actions</th></tr>
+        <tr><th>Employee</th><th>Amount</th><th>Filed (PHT)</th><th>Status</th><th>Actions</th></tr>
         {% for loan in pending_loans_list %}
         <tr>
           <td>{{ loan.employee.first_name }} {{ loan.employee.last_name }}</td>
           <td>₱{{ loan.amount }}</td>
-          <td>{{ loan.date_filed.strftime('%Y-%m-%d') }}</td>
+          <td>{{ loan.date_filed|manila_datetime }}</td>
           <td>{{ loan.status }}</td>
           <td>
             <form action="{{ url_for('approve_loan', id=loan.id) }}" method="POST" style="display:inline;">
