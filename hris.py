@@ -4870,7 +4870,10 @@ def admin_cutoff_overview(cutoff_start, employee_ids=None, today=None):
                 status, tone = 'No record / verify', 'warning'
                 counts['no_record'] += 1
                 flags.add('no-record')
-            day_rows.append({'date': day, 'status': status, 'tone': tone, 'records': records})
+            day_rows.append({
+                'date': day, 'status': status, 'tone': tone, 'records': records,
+                'approved_leave': approved_leave,
+            })
         current = current_payrolls.get(employee.id, [])
         previous = previous_payrolls.get(employee.id, [])
         last_payroll = previous[0] if previous else None
@@ -7684,10 +7687,13 @@ def attach_payroll_summary_attendance_and_loans(rows, cutoff_start, cutoff_end, 
         'Incomplete record': 'no in/out',
     }
     for row in rows:
-        absent, late, missing = [], [], []
+        absent, late, missing, unpaid_leave = [], [], [], []
         for day in days_by_employee.get(row['employee'].id, []):
             label = day['date'].strftime('%b %d')
             status = day['status']
+            leave = day['approved_leave']
+            if leave and leave.is_paid is False and not day['records']:
+                unpaid_leave.append(f'{label} (upcoming)' if status == 'Upcoming' else label)
             if status == 'Absent recorded' or (
                 status == 'No record / verify' and day['date'] not in holiday_dates
             ):
@@ -7706,6 +7712,7 @@ def attach_payroll_summary_attendance_and_loans(rows, cutoff_start, cutoff_end, 
             'absent': absent,
             'late': late,
             'missing_punch': missing,
+            'unpaid_leave': unpaid_leave,
         }
         row['loan_remaining'] = max(balance, 0.0)
 
@@ -9291,8 +9298,8 @@ def payroll_summary_pdf(company, cutoff_start, cutoff_end, rows, employee_id):
     y -= 48
 
     # Attendance exceptions and remaining loan per employee.
-    note_columns = [(25, 150, 'Employee'), (180, 165, 'Absent'), (350, 165, 'Late'),
-                    (520, 160, 'No Clock In / Out')]
+    note_columns = [(25, 125, 'Employee'), (155, 105, 'Absent'), (265, 145, 'Unpaid Leave'),
+                    (415, 100, 'Late'), (520, 135, 'No Clock In / Out')]
 
     def draw_notes_headers(top):
         pdf.setFont('Helvetica-Bold', 10)
@@ -9312,9 +9319,10 @@ def payroll_summary_pdf(company, cutoff_start, cutoff_end, rows, employee_id):
     for row in rows:
         notes = row.get('attendance_notes') or {}
         if notes.get('tracked'):
-            cells = [', '.join(notes[key]) or 'None' for key in ('absent', 'late', 'missing_punch')]
+            cells = [', '.join(notes[key]) or 'None'
+                     for key in ('absent', 'unpaid_leave', 'late', 'missing_punch')]
         else:
-            cells = ['-', '-', '-']
+            cells = ['-', '-', '-', '-']
         cells.insert(0, row['employee'].full_name())
         wrapped = [
             simpleSplit(text, 'Helvetica', 8, width) or ['']

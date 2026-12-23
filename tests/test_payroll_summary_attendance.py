@@ -4,6 +4,7 @@ import re
 from unittest.mock import patch
 
 import pytest
+from flask import render_template
 from pypdf import PdfReader
 from werkzeug.http import parse_options_header
 
@@ -89,6 +90,7 @@ def test_summary_lists_absent_late_missing_punch_and_remaining_loan(summary_peop
             'absent': ['Nov 06'],
             'late': ['Oct 31'],
             'missing_punch': ['Nov 04 (no out)', 'Nov 05 (no in)'],
+            'unpaid_leave': [],
         }
         # Finalized loan was already deducted from the balance; draft still deducts this cutoff.
         assert finalized['loan_remaining'] == 1500
@@ -102,6 +104,42 @@ def test_summary_lists_absent_late_missing_punch_and_remaining_loan(summary_peop
         assert 'ATTENDANCE & LOAN BALANCE' in text
         assert 'Nov 04 (no out)' in text
         assert 'PHP 1,500.00' in text
+
+
+def test_summary_shows_unpaid_leave_without_calling_it_absent(summary_people):
+    with app.app_context():
+        db.session.add_all([
+            LeaveRequest(employee_id=summary_people[1], start_date=date(2026, 11, 4),
+                         end_date=date(2026, 11, 6), days=3, leave_type='LWOP',
+                         status='Approved', is_paid=False),
+            LeaveRequest(employee_id=summary_people[0], start_date=date(2026, 11, 3),
+                         end_date=date(2026, 11, 5), days=3, leave_type='LWOP',
+                         status='Approved', is_paid=False),
+            LeaveRequest(employee_id=summary_people[0], start_date=date(2026, 11, 6),
+                         end_date=date(2026, 11, 6), days=1, leave_type='SIL',
+                         status='Approved', is_paid=True),
+        ])
+        db.session.commit()
+        rows = summary_rows(summary_people)
+        attach_payroll_summary_attendance_and_loans(rows, START, END, today=date(2026, 11, 5))
+        notes = rows[1]['attendance_notes']
+        assert notes['unpaid_leave'] == ['Nov 04', 'Nov 05', 'Nov 06 (upcoming)']
+        assert 'Nov 04' not in notes['absent'] and 'Nov 05' not in notes['absent']
+        assert 'Nov 05 (no in)' in rows[0]['attendance_notes']['missing_punch']
+        assert rows[0]['attendance_notes']['unpaid_leave'] == []
+        with app.test_request_context('/payroll/summary'):
+            html = render_template(
+                'payroll_summary_view.html', rows=rows, company='Trece-Uno',
+                cutoff_start=START, cutoff_end=END - timedelta(days=1), cutoff_options=[],
+            )
+        assert '<th>Unpaid Leave</th>' in html
+        assert 'Nov 04, Nov 05, Nov 06 (upcoming)' in html
+        text = ''.join(
+            page.extract_text()
+            for page in PdfReader(BytesIO(payroll_summary_pdf('Trece-Uno', START, END, rows, summary_people[0]))).pages
+        )
+        assert 'Unpaid Leave' in text
+        assert 'Nov 04, Nov 05, Nov 06 (upcoming)' in text
 
 
 @pytest.fixture
