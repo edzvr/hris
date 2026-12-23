@@ -6158,6 +6158,7 @@ def normalized_overtime_hours(hours, company=None):
 
 
 TRECE_EXACT_OVERTIME_START = date(2026, 12, 12)
+TRECE_FULL_SUNDAY_REST_DAY_START = date(2026, 12, 20)
 
 
 def uses_trece_exact_overtime(attendance):
@@ -6186,6 +6187,14 @@ def payroll_overtime_hours_for_attendance(attendance, hours):
     return float(min(max(normalized_value, 0), 3))
 
 
+def uses_full_trece_rest_day(attendance):
+    return (
+        attendance.date >= TRECE_FULL_SUNDAY_REST_DAY_START
+        and is_trece_sunday(getattr(attendance, 'employee', None), attendance.date)
+        and Holiday.query.filter_by(date=attendance.date).first() is None
+    )
+
+
 def automatic_trece_sunday_hours(attendance):
     if not (
         is_trece_sunday(getattr(attendance, 'employee', None), attendance.date)
@@ -6193,6 +6202,14 @@ def automatic_trece_sunday_hours(attendance):
         and attendance.clock_out
     ):
         return 0.0
+    if uses_full_trece_rest_day(attendance):
+        start = max(attendance.clock_in, datetime.combine(attendance.date, time(8)))
+        end = attendance.clock_out
+        lunch_start = datetime.combine(attendance.date, time(12))
+        lunch_end = datetime.combine(attendance.date, time(13))
+        morning = max(min(end, lunch_start) - start, timedelta())
+        afternoon = max(end - max(start, lunch_end), timedelta())
+        return min((morning + afternoon).total_seconds() / 3600, 8.0)
     scheduled_start = datetime.combine(attendance.date, time(8, 0))
     scheduled_end = datetime.combine(attendance.date, time(12, 0))
     worked_start = max(attendance.clock_in, scheduled_start)
@@ -6246,6 +6263,18 @@ def approved_application_overtime_hours(attendance, application):
         return applied_overtime_hours(attendance, application)
     requested_start = datetime.combine(attendance.date, application.start_time)
     requested_end = datetime.combine(attendance.date, application.end_time)
+    if uses_full_trece_rest_day(attendance):
+        if not attendance.clock_in or not attendance.clock_out:
+            return 0.0
+        start = max(attendance.clock_in, datetime.combine(attendance.date, time(8)))
+        lunch_start = datetime.combine(attendance.date, time(12))
+        lunch_end = datetime.combine(attendance.date, time(13))
+        morning = max(lunch_start - start, timedelta())
+        morning = min(morning, timedelta(hours=8))
+        overtime_start = max(start, lunch_end) + timedelta(hours=8) - morning
+        start = max(requested_start, overtime_start)
+        end = min(requested_end, attendance.clock_out)
+        return max((end - start).total_seconds(), 0) / 3600
     scheduled_start = datetime.combine(attendance.date, time(8, 0))
     scheduled_end = datetime.combine(attendance.date, time(12, 0))
     requested_seconds = max((requested_end - requested_start).total_seconds(), 0)
@@ -13629,6 +13658,7 @@ def save_payroll_snapshot(record, snapshot):
         breakdown['payroll_approved_correction_ids'] = approved_payroll_correction_ids(
             employee.id, record.cutoff_start, record.cutoff_end + timedelta(days=1),
         )
+        breakdown['trece_sunday_rest_day_rule'] = 1
         serializable = {key: value for key, value in breakdown.items() if key != 'employee'}
         serialized = json.dumps(
             serializable, default=lambda value: value.isoformat(), allow_nan=False
@@ -13894,6 +13924,24 @@ def payroll_review_checklist(employee, record, cutoff_start, cutoff_end):
         alerts.append('Attendance was corrected; this older payroll has no source checkpoint. Recalculate to verify it.')
     if record and float(record.net_pay or 0) < 0:
         alerts.append('Saved net pay is negative — review deductions before release.')
+    if (
+        record and not saved.get('trece_sunday_rest_day_rule')
+        and str(employee.company or '').lower().startswith('trece')
+        and cutoff_end > TRECE_FULL_SUNDAY_REST_DAY_START
+    ):
+        sunday_records = payroll_attendance_records(employee, cutoff_start, cutoff_end)
+        if any(
+            uses_full_trece_rest_day(attendance)
+            and attendance.clock_in and attendance.clock_out
+            and attendance.clock_out > max(
+                attendance.clock_in, datetime.combine(attendance.date, time(13))
+            )
+            for attendance in sunday_records
+        ):
+            alerts.append(
+                'Saved payroll predates the full Sunday rest-day rule; review the '
+                'Sunday payment before release or separately correct finalized payroll.'
+            )
     checks = [
         {'label': 'Attendance punches and duplicate records',
          'issues': [item for item in blockers if item in ('Incomplete clock in/out', 'Duplicate attendance records')]},

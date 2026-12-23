@@ -334,6 +334,53 @@ def test_finalization_stores_full_snapshot_only_once(people):
         assert json.loads(original)["snapshot_version"] == 1
 
 
+def test_sunday_rest_day_pay_is_saved_in_payslip_snapshot(people):
+    start = date(2026, 12, 19)
+    end = date(2026, 12, 26)
+    with app.app_context():
+        staff = db.session.get(Employee, people[1])
+        staff.daily_rate = 645
+        db.session.add(Attendance(
+            employee_id=staff.id, date=date(2026, 12, 20), status='Present',
+            clock_in=datetime(2026, 12, 20, 8), clock_out=datetime(2026, 12, 20, 17),
+            hours=8, company=staff.company,
+        ))
+        record = Payroll(employee_id=staff.id, cutoff_start=start, cutoff_end=end - timedelta(days=1))
+        db.session.add(record)
+        db.session.flush()
+        try:
+            snapshot = calculate_payroll_snapshot(staff, record, start, end)
+            save_payroll_snapshot(record, snapshot)
+            detail = json.loads(record.payslip_snapshot)
+            assert detail['rest_day_pay'] == pytest.approx(838.50)
+            assert detail['rest_day_hours'] == 8
+            assert detail['rest_day'] == 0
+            assert detail['trece_sunday_rest_day_rule'] == 1
+            assert snapshot['gross_income'] >= 838.50
+        finally:
+            db.session.rollback()
+
+
+def test_old_finalized_sunday_payroll_is_flagged_on_admin_dashboard(people):
+    day = date(2026, 12, 20)
+    with app.app_context():
+        record = db.session.get(Payroll, people[2])
+        record.cutoff_start = date(2026, 12, 19)
+        record.cutoff_end = date(2026, 12, 25)
+        record.is_paid = True
+        db.session.add(Attendance(
+            employee_id=people[1], date=day, status='Present', company='Trece-Uno',
+            clock_in=datetime(2026, 12, 20, 8), clock_out=datetime(2026, 12, 20, 17),
+        ))
+        db.session.commit()
+        original = payroll_state(record)
+    response = client_for(people[0]).get('/payroll_dashboard?cutoff_start=2026-12-19')
+    assert response.status_code == 200
+    assert b'Saved payroll predates the full Sunday rest-day rule' in response.data
+    with app.app_context():
+        assert payroll_state(db.session.get(Payroll, people[2])) == original
+
+
 def test_invalid_snapshot_cannot_partially_replace_saved_totals(people):
     with app.app_context():
         record = db.session.get(Payroll, people[2])

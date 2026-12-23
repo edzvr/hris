@@ -497,7 +497,7 @@
                             {% else %}
                             <div><dt>De Minimis</dt><dd>₱{{ p.card_breakdown.rice_allowance|currency }}</dd></div>
                             {% endif %}
-                            <div><dt>Approved OT</dt><dd>₱{{ p.card_breakdown.approved_ot_pay|currency }}</dd></div>
+                            <div><dt>Rest Day / OT / Holiday Pay</dt><dd>₱{{ p.card_breakdown.approved_ot_pay|currency }}</dd></div>
                         </dl></section>
                         <section><h3>Deductions</h3><dl>
                             {% if p.card_breakdown.attendance_deduction is not none %}

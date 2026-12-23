@@ -30,6 +30,7 @@ from hris import (
     de_minimis_monthly_ceiling,
     payroll_overtime_hours,
     payroll_extra_pay,
+    payroll_review_checklist,
     regular_attendance_hours,
     regular_day_pay,
     update_manual_owner_contribution_settings,
@@ -165,6 +166,92 @@ def test_trece_sunday_scheduled_hours_are_automatically_approved_as_rest_day_ot(
     assert attendance.is_restday_ot is True
     assert attendance.is_weekday_ot is False
     assert attendance.ot_status == "Approved"
+
+
+@pytest.mark.parametrize(("clock_in", "clock_out", "expected"), [
+    ((8, 0), (12, 0), 4),
+    ((8, 0), (12, 45), 4),
+    ((8, 0), (17, 0), 8),
+    ((8, 30), (17, 0), 7.5),
+    ((13, 0), (17, 0), 4),
+    ((8, 0), (19, 0), 8),
+])
+def test_trece_sunday_rest_day_work_counts_up_to_eight_hours(clock_in, clock_out, expected):
+    day = date(2026, 12, 20)
+    attendance = SimpleNamespace(
+        employee_id=1, employee=SimpleNamespace(company='Trece-Uno'),
+        company='Trece-Uno', date=day,
+        clock_in=datetime.combine(day, datetime.min.time()).replace(hour=clock_in[0], minute=clock_in[1]),
+        clock_out=datetime.combine(day, datetime.min.time()).replace(hour=clock_out[0], minute=clock_out[1]),
+        overtime_hours=0, ot_status=None,
+        is_restday_ot=False, is_holiday_ot=False, is_weekday_ot=False,
+    )
+    with app.app_context(), patch('hris.OTApplication.query') as applications, patch('hris.Holiday.query') as holidays:
+        applications.filter_by.return_value.first.return_value = None
+        holidays.filter_by.return_value.first.return_value = None
+        assert payroll_overtime_hours(attendance) == expected
+        assert attendance_overtime_is_payable(attendance)
+        assert payroll_extra_pay(attendance, 645) == pytest.approx(expected * 645 / 8 * 1.30)
+
+
+def test_trece_sunday_approved_overtime_does_not_duplicate_rest_day_hours():
+    day = date(2026, 12, 20)
+    attendance = SimpleNamespace(
+        employee_id=1, employee=SimpleNamespace(company='Trece-Uno'), company='Trece-Uno',
+        date=day, clock_in=datetime(2026, 12, 20, 8), clock_out=datetime(2026, 12, 20, 18),
+        overtime_hours=0, ot_status='Approved',
+        is_restday_ot=False, is_holiday_ot=False, is_weekday_ot=False,
+    )
+    application = SimpleNamespace(start_time=datetime(2026, 12, 20, 13).time(),
+                                  end_time=datetime(2026, 12, 20, 19).time())
+    with app.app_context(), patch('hris.OTApplication.query') as applications, patch('hris.Holiday.query') as holidays:
+        applications.filter_by.return_value.first.return_value = application
+        holidays.filter_by.return_value.first.return_value = None
+        assert payroll_overtime_hours(attendance) == 9
+        assert payroll_extra_pay(attendance, 645) == pytest.approx(838.50 + 645 / 8 * 1.69)
+
+
+def test_sunday_holiday_keeps_existing_special_holiday_calculation():
+    day = date(2026, 12, 27)
+    attendance = SimpleNamespace(
+        employee_id=1, employee=SimpleNamespace(company='Trece-Uno'), company='Trece-Uno',
+        date=day, clock_in=datetime(2026, 12, 27, 8), clock_out=datetime(2026, 12, 27, 17),
+        overtime_hours=0, ot_status=None,
+        is_restday_ot=False, is_holiday_ot=False, is_weekday_ot=False,
+    )
+    with app.app_context(), patch('hris.OTApplication.query') as applications, patch('hris.Holiday.query') as holidays:
+        applications.filter_by.return_value.first.return_value = None
+        holidays.filter_by.return_value.first.return_value = SimpleNamespace(holiday_type='Special Holiday')
+        assert payroll_overtime_hours(attendance) == 4
+
+
+def test_saved_payroll_with_old_sunday_rule_is_flagged_without_modification():
+    day = date(2026, 12, 20)
+    attendance = SimpleNamespace(
+        date=day, employee=SimpleNamespace(company='Trece-Uno'),
+        clock_in=datetime(2026, 12, 20, 10), clock_out=datetime(2026, 12, 20, 15),
+    )
+    employee = SimpleNamespace(id=1, company='Trece-Uno')
+    record = SimpleNamespace(
+        payslip_snapshot=json.dumps({'payroll_attendance_fingerprint': 'same'}),
+        net_pay=1000, is_paid=True,
+    )
+    original = record.payslip_snapshot
+    with (
+        app.app_context(),
+        patch('hris.payroll_cutoff_pending_issues', return_value=[]),
+        patch('hris.payroll_attendance_fingerprint', return_value='same'),
+        patch('hris.payroll_attendance_records', return_value=[attendance]),
+        patch('hris.Holiday.query') as holidays,
+    ):
+        holidays.filter_by.return_value.first.return_value = None
+        review = payroll_review_checklist(employee, record, date(2026, 12, 19), date(2026, 12, 26))
+        assert any('predates the full Sunday rest-day rule' in alert for alert in review['alerts'])
+        assert record.net_pay == 1000 and record.is_paid and record.payslip_snapshot == original
+        record.payslip_snapshot = json.dumps({
+            'payroll_attendance_fingerprint': 'same', 'trece_sunday_rest_day_rule': 1,
+        })
+        assert not payroll_review_checklist(employee, record, date(2026, 12, 19), date(2026, 12, 26))['alerts']
 
 
 def test_previously_rejected_trece_sunday_punches_still_count_as_automatic_rest_day_ot():
