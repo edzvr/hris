@@ -6979,7 +6979,11 @@ def contribution_cutoff_basis(employee, cutoff_start):
 
 
 def saved_cutoff_contributions(employee_id, cutoff_start):
-    record = Payroll.query.filter_by(employee_id=employee_id, cutoff_start=cutoff_start).first()
+    record = Payroll.query.filter_by(
+        employee_id=employee_id,
+        cutoff_start=cutoff_start,
+        is_paid=True,
+    ).first()
     if record is None:
         return None
     return {key: float(getattr(record, key) or 0) for key in GOV_AMOUNT_KEYS}

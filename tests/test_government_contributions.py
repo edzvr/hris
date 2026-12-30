@@ -14,6 +14,7 @@ from hris import (
     contribution_cutoff_basis,
     cutoff_statutory_contributions,
     payroll_cutoff_dates_in_month,
+    saved_cutoff_contributions,
 )
 from models import (
     Attendance,
@@ -264,6 +265,49 @@ def test_last_cutoff_true_up_matches_exact_monthly_amount(calculator):
     clamped, _ = PayrollService.allocate(calculator, bases, 4, over, 645, 5)
     assert clamped["philhealth"] == D("0")
     assert clamped["sss"] == last["sss"] and clamped["pagibig"] == last["pagibig"]
+
+
+def test_true_up_ignores_unfinalized_draft_contribution_values():
+    with app.app_context():
+        employee = Employee(
+            first_name="Draft",
+            last_name="Contribution",
+            role="staff",
+            company="Trece-Uno",
+            daily_rate=645,
+        )
+        db.session.add(employee)
+        db.session.flush()
+        employee_id = employee.id
+        cutoff = date(2026, 12, 12)
+        draft = Payroll(
+            employee_id=employee.id,
+            cutoff_start=cutoff,
+            cutoff_end=date(2026, 12, 18),
+            is_paid=False,
+            sss=0,
+            philhealth=0,
+            pagibig=0,
+        )
+        db.session.add(draft)
+        db.session.commit()
+        try:
+            assert saved_cutoff_contributions(employee.id, cutoff) is None
+            draft.is_paid = True
+            draft.philhealth = 104.81
+            draft.pagibig = 50
+            db.session.commit()
+            assert saved_cutoff_contributions(employee.id, cutoff)["philhealth"] == 104.81
+            assert saved_cutoff_contributions(employee.id, cutoff)["pagibig"] == 50
+        finally:
+            db.session.rollback()
+            Payroll.query.filter(Payroll.employee_id == employee_id).delete(
+                synchronize_session=False
+            )
+            Employee.query.filter(Employee.id == employee_id).delete(
+                synchronize_session=False
+            )
+            db.session.commit()
 
 
 def test_october_legacy_priors_do_not_make_last_cutoff_philhealth_negative(calculator):
